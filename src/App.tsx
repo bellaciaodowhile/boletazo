@@ -1,0 +1,3745 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useLocation, useNavigate } from 'react-router-dom';
+import { AppSidebar } from './components/AppSidebar';
+import { AuthGate } from './components/AuthGate';
+import {
+  BatchImportProgress,
+  BatchImportResult,
+  BatchPdfImportPayload,
+} from './components/AdminPdfImportView';
+import { CanvasWorkspace } from './components/CanvasWorkspace';
+import { ClearDatabaseModal } from './components/ClearDatabaseModal';
+import { DeveloperFooter } from './components/DeveloperFooter';
+import { FormatToolbar } from './components/FormatToolbar';
+import { HeaderBar, WorkspaceTab } from './components/HeaderBar';
+import { InspectorSidebar } from './components/InspectorSidebar';
+import { PhpExportModal } from './components/PhpExportModal';
+import { SchoolBoletasView } from './components/SchoolBoletasView';
+import { SupabaseConfigView } from './components/SupabaseConfigView';
+import { TemplatesModal } from './components/TemplatesModal';
+import {
+  APP_ROUTES,
+  getGradeBoletasRoute,
+  getIndicadoresRoute,
+  getRouteDocumentTitle,
+  getRouteForWorkspace,
+  getStudentBoletaRoute,
+  loadStoredSession,
+  parseAppRoute,
+  sanitizePostLoginRedirect,
+  saveStoredSession,
+} from './routes';
+import { createSeedSchoolState } from './data/seedSchoolData';
+import { createBlankTemplate, getStarterTemplates } from './data/starterTemplates';
+import {
+  clearDatabaseInSupabase,
+  fetchAdminUsuarioFromSupabase,
+  fetchMaestrasFromSupabase,
+  fetchSchoolStateFromSupabase,
+  getEnvSupabaseConfig,
+  isSupabaseConfigured,
+  loadLocalSchoolState,
+  persistBatchImportToSupabase,
+  pushActiveTemplateToSupabase,
+  pushBoletasBatch,
+  pushConfiguracionPlantelStrict,
+  pushEstudianteAndBoleta,
+  pushEstudiantesBatch,
+  pushIndicadoresBancoToSupabase,
+  pushInstrumentoEvaluacion,
+  pushMaestra,
+  pushMaestrasBatch,
+  removeEstudianteFromSupabase,
+  removeInstrumentoEvaluacionFromSupabase,
+  removeMaestraFromSupabase,
+  saveLocalSchoolState,
+  saveStoredSupabaseConfig,
+  syncAllStateToSupabase,
+  testSupabaseConnection,
+  verifyAdminUsernameInSupabase,
+} from './services/supabaseService';
+import {
+  BoletaInforme,
+  ConfiguracionPlantel,
+  Estudiante,
+  GRADOS_ESCOLARES,
+  GradoEscolar,
+  INICIAL_NIVELES,
+  IndicadorBase,
+  IndicadorEvaluado,
+  InstrumentoEvaluacion,
+  Maestra,
+  SchoolDatabaseState,
+  SupabaseConnectionConfig,
+  UserSession,
+  WorkspaceSection,
+  compareEstudiantesByGradoAndName,
+  compareMaestrasByGrado,
+  getGradoOrderIndex,
+  getMaestraGrados,
+  getSessionGrados,
+  hasSessionGradeAccess,
+  isInicialNivel,
+  normalizeIndicadorVineta,
+} from './types/school';
+import {
+  CanvasElement,
+  ImageElement,
+  Orientation,
+  PageConfig,
+  PaperPreset,
+  SelectedCellRef,
+  ShapeElement,
+  TableCell,
+  TableElement,
+  TemplateDocument,
+  TextElement,
+  TextStyle,
+} from './types/template';
+import { buildBoletaSampleMap } from './utils/boletaMapper';
+import {
+  PAPER_PRESETS,
+  getPageDimensionsMm,
+  getTableTotalWidthMm,
+  isTableDisordered,
+  repairDisorderedTable,
+  roundMm,
+  scaleTableHeightMm,
+  scaleTableWidthMm,
+} from './utils/paperSizes';
+import {
+  deleteSavedTemplate,
+  exportTemplateAsJsonFile,
+  loadSavedTemplates,
+  saveActiveDocument,
+  upsertSavedTemplate,
+} from './utils/templateStorage';
+import {
+  DEFAULT_ADMIN_USERNAME,
+  RESERVED_ADMIN_USERNAMES,
+  isReservedAdminUsername,
+  normalizeAdminUsername,
+  normalizeExistingMaestrasSafe,
+  normalizeTeacherUsername,
+  parseGradosField,
+  reconcileAndRepairMaestras,
+  suggestUniqueTeacherUsername,
+  validateAdminUsername,
+  validateTeacherUsername,
+} from './utils/teacherAccounts';
+
+function cloneDoc(doc: TemplateDocument): TemplateDocument {
+  return JSON.parse(JSON.stringify(doc)) as TemplateDocument;
+}
+
+function normalizeImportCompareText(value: string): string {
+  return value
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function normalizeImportDigits(value: string | undefined): string {
+  return (value ?? '').replace(/\D/g, '');
+}
+
+function normalizeImportFullNameKey(nombres: string, apellidos: string): string {
+  return `${normalizeImportCompareText(nombres)}::${normalizeImportCompareText(apellidos)}`;
+}
+
+function makeDefaultTextStyle(overrides: Partial<TextStyle> = {}): TextStyle {
+  return {
+    fontFamily: 'Arial',
+    fontSizePt: 11,
+    bold: false,
+    italic: false,
+    underline: false,
+    color: '#0F172A',
+    align: 'L',
+    lineHeightMm: 5.5,
+    ...overrides,
+  };
+}
+
+const A4_DEFAULT_MIGRATION_KEY = 'pliego_fpdf_migrated_a4_v1';
+const TABLE_CLEANUP_V3_KEY = 'pliego_fpdf_table_clean_v3';
+
+function cleanBoletaTableTemplate(
+  doc: TemplateDocument,
+  latestBoletaTemplate: TemplateDocument
+): TemplateDocument {
+  let runLegacyColCheck = false;
+  try {
+    if (localStorage.getItem(TABLE_CLEANUP_V3_KEY) !== '1') {
+      runLegacyColCheck = true;
+      localStorage.setItem(TABLE_CLEANUP_V3_KEY, '1');
+    }
+  } catch {
+    // Ignore storage access errors
+  }
+
+  const latestTable = latestBoletaTemplate.elements.find(
+    (e): e is TableElement => e.id === 'bol_tabla_indicadores' && e.type === 'table'
+  );
+  let changed = false;
+  const nextElements = doc.elements.map((el) => {
+    if (el.type !== 'table') return el;
+    const tbl = el as TableElement;
+    if (tbl.id !== 'bol_tabla_indicadores' && tbl.dynamicMode !== 'literal_matrix') {
+      return el;
+    }
+
+    let updated: TableElement = tbl;
+
+    // Fix legacy cramped columns [114, 15.5, 16.5, 17, 17] or [105, 17.5, 17.5, 20, 20] that wrapped EN PROCESO
+    const isVeryOld114Cols =
+      tbl.columnWidthsMm.length === 5 &&
+      Math.abs(tbl.columnWidthsMm[0] - 114) < 0.2 &&
+      Math.abs(tbl.columnWidthsMm[1] - 15.5) < 0.2;
+    const isLegacy105Cols =
+      tbl.columnWidthsMm.length === 5 &&
+      Math.abs(tbl.columnWidthsMm[0] - 105) < 0.2 &&
+      Math.abs(tbl.columnWidthsMm[1] - 17.5) < 0.2 &&
+      Math.abs(tbl.columnWidthsMm[2] - 17.5) < 0.2;
+
+    if ((isVeryOld114Cols || isLegacy105Cols) && latestTable) {
+      changed = true;
+      updated = {
+        ...updated,
+        columnWidthsMm: [...latestTable.columnWidthsMm],
+        widthMm: latestTable.widthMm,
+        rowHeightsMm:
+          updated.rowHeightsMm.length === 3
+            ? [Math.max(9, updated.rowHeightsMm[0]), updated.rowHeightsMm[1], updated.rowHeightsMm[2]]
+            : updated.rowHeightsMm,
+        cellPaddingMm: Math.min(updated.cellPaddingMm, 1.2),
+      };
+    }
+
+    // Clear accidental per-cell width overrides, keep 'EN PROCESO' on one line, and replace 'X' marks with '✓'
+    let cellTouched = false;
+    const cleanedCells = updated.cells.map((row, rIdx) =>
+      row.map((cell, cIdx) => {
+        let nextCell = cell;
+        if (nextCell.widthMm !== undefined) {
+          const { widthMm: _removed, ...rest } = nextCell;
+          nextCell = rest;
+          cellTouched = true;
+        }
+        if (rIdx === 0 && cIdx > 0 && /^EN\s*\n\s*PROCESO$/i.test(nextCell.content.trim())) {
+          nextCell = { ...nextCell, content: 'EN PROCESO' };
+          cellTouched = true;
+        }
+        if (rIdx === 0 && cIdx > 0 && isVeryOld114Cols && runLegacyColCheck) {
+          nextCell = {
+            ...nextCell,
+            textStyle: {
+              ...nextCell.textStyle,
+              fontSizePt: 6.5,
+              lineHeightMm: 3.1,
+            },
+          };
+          cellTouched = true;
+        }
+        if (rIdx > 0 && cIdx > 0 && nextCell.content.trim().toUpperCase() === 'X') {
+          nextCell = { ...nextCell, content: '✓' };
+          cellTouched = true;
+        }
+        return nextCell;
+      })
+    );
+
+    if (cellTouched) {
+      changed = true;
+      updated = {
+        ...updated,
+        cells: cleanedCells,
+        widthMm: roundMm(updated.columnWidthsMm.reduce((a, b) => a + b, 0)),
+      };
+    }
+
+    return updated;
+  });
+
+  if (!changed) return doc;
+  return { ...doc, elements: nextElements };
+}
+
+function migrateLegacySchoolState(
+  state: SchoolDatabaseState,
+  latestBoletaTemplate: TemplateDocument
+): SchoolDatabaseState {
+  const isLegacyTemplate =
+    state.plantillaActiva?.id === 'tpl_boleta_pedagogica' &&
+    !state.plantillaActiva.elements.some((el) => el.id === 'bol_logo_gobierno');
+
+  let needsA4DefaultMigration = false;
+  try {
+    if (localStorage.getItem(A4_DEFAULT_MIGRATION_KEY) !== '1') {
+      needsA4DefaultMigration =
+        state.plantillaActiva?.id === 'tpl_boleta_pedagogica' &&
+        state.plantillaActiva.page.preset === 'oficio';
+      localStorage.setItem(A4_DEFAULT_MIGRATION_KEY, '1');
+    }
+  } catch {
+    // Ignore storage access errors
+  }
+
+  const basePlantilla =
+    isLegacyTemplate || needsA4DefaultMigration
+      ? cloneDoc(latestBoletaTemplate)
+      : state.plantillaActiva;
+  const cleanedPlantilla = cleanBoletaTableTemplate(basePlantilla, latestBoletaTemplate);
+
+  // Actualiza etiqueta estática 'C. E.:' a '{{cedula_etiqueta}}' para alternar dinámicamente entre C. E.: y C. I.:
+  const hasStaticCeLabel = cleanedPlantilla.elements.some(
+    (el) => el.id === 'bol_lbl_ce' && el.type === 'text' && el.content.trim() === 'C. E.:'
+  );
+  const plantillaActiva: TemplateDocument = hasStaticCeLabel
+    ? {
+        ...cleanedPlantilla,
+        sampleData: {
+          ...cleanedPlantilla.sampleData,
+          cedula_etiqueta: cleanedPlantilla.sampleData.cedula_etiqueta ?? 'C. E.:',
+          tipo_cedula: cleanedPlantilla.sampleData.tipo_cedula ?? 'C.E.',
+        },
+        elements: cleanedPlantilla.elements.map((el) =>
+          el.id === 'bol_lbl_ce' && el.type === 'text' && el.content.trim() === 'C. E.:'
+            ? { ...el, name: 'Etiqueta C.E. / C.I.', content: '{{cedula_etiqueta}}' }
+            : el
+        ),
+      }
+    : cleanedPlantilla;
+
+  const cfg = state.configuracionPlantel;
+  const normalizedAdminUser =
+    normalizeAdminUsername(cfg.usuarioAdmin ?? '') || DEFAULT_ADMIN_USERNAME;
+  const nextPlantel: ConfiguracionPlantel = {
+    ...cfg,
+    nombrePlantel:
+      cfg.nombrePlantel === 'U.E. Colegio Bolivariano del Valle'
+        ? 'U. E. P. ADVENTISTA VENEZUELA'
+        : cfg.nombrePlantel,
+    codigoPlantel: cfg.codigoPlantel ?? 'PD-00130705',
+    anioEscolar:
+      cfg.anioEscolar === '2026 - 2027'
+        ? '1er LAPSO, AÑO ESCOLAR 2025-2026'
+        : cfg.anioEscolar,
+    usuarioAdmin: normalizedAdminUser,
+  };
+
+  const nextMaestras = normalizeExistingMaestrasSafe(
+    state.maestras,
+    normalizedAdminUser
+  );
+
+  const nextEstudiantes = state.estudiantes
+    .map((e, idx) => ({
+      ...e,
+      tipoCedula: e.tipoCedula ?? 'C.E.',
+      cedulaEscolar: e.cedulaEscolar ?? String(36987228 + idx * 117),
+      seccion: e.seccion ?? 'A',
+    }))
+    .sort(compareEstudiantesByGradoAndName);
+
+  const nextBoletas = state.boletas.map((b) => ({
+    ...b,
+    titulo:
+      b.titulo === 'INFORME DESCRIPTIVO DE ACTUACIÓN ESCOLAR'
+        ? 'INFORME PEDAGÓGICO – EDUCACIÓN PRIMARIA'
+        : b.titulo,
+  }));
+
+  return {
+    ...state,
+    configuracionPlantel: nextPlantel,
+    maestras: nextMaestras,
+    estudiantes: nextEstudiantes,
+    boletas: nextBoletas,
+    plantillaActiva,
+    instrumentosEvaluacion: state.instrumentosEvaluacion ?? [],
+  };
+}
+
+function reconcileBoletasWithIndicadoresBanco(
+  state: SchoolDatabaseState
+): SchoolDatabaseState {
+  const banco = state.indicadoresBanco;
+  if (!banco) return state;
+
+  let changed = false;
+  const nextBoletas = state.boletas.map((b) => {
+    const gradeBank = banco[b.grado];
+    if (!Array.isArray(gradeBank) || gradeBank.length === 0) {
+      return b;
+    }
+
+    const mapped: IndicadorEvaluado[] = gradeBank.map((base) => {
+      const normBaseDesc = base.descripcion.trim().replace(/\s+/g, ' ').toLowerCase();
+      const existingById = b.indicadores.find((i) => i.id === base.id);
+      const existingByAreaAndDesc =
+        existingById ??
+        b.indicadores.find(
+          (i) =>
+            i.area.trim().toLowerCase() === base.area.trim().toLowerCase() &&
+            i.descripcion.trim().replace(/\s+/g, ' ').toLowerCase() === normBaseDesc
+        );
+      const existingByDesc =
+        existingByAreaAndDesc ??
+        b.indicadores.find(
+          (i) => i.descripcion.trim().replace(/\s+/g, ' ').toLowerCase() === normBaseDesc
+        );
+      return {
+        id: base.id,
+        area: base.area,
+        descripcion: base.descripcion,
+        nivel: existingByDesc?.nivel ?? '',
+        vineta: normalizeIndicadorVineta(base.vineta),
+      };
+    });
+
+    const isSame =
+      mapped.length === b.indicadores.length &&
+      mapped.every((ind, idx) => {
+        const cur = b.indicadores[idx];
+        return (
+          cur &&
+          cur.id === ind.id &&
+          cur.area === ind.area &&
+          cur.descripcion === ind.descripcion &&
+          cur.nivel === ind.nivel &&
+          normalizeIndicadorVineta(cur.vineta) === ind.vineta
+        );
+      });
+
+    if (isSame) return b;
+    changed = true;
+    return { ...b, indicadores: mapped };
+  });
+
+  if (!changed) return state;
+  return { ...state, boletas: nextBoletas };
+}
+
+export default function App() {
+  const starterTemplates = useMemo(() => getStarterTemplates(), []);
+
+  // Estado principal escolar (plantel, maestras, estudiantes, boletas, plantilla activa)
+  const [schoolState, setSchoolState] = useState<SchoolDatabaseState>(() => {
+    const local = loadLocalSchoolState();
+    return local
+      ? migrateLegacySchoolState(local, starterTemplates[0])
+      : createSeedSchoolState();
+  });
+  const schoolStateRef = useRef<SchoolDatabaseState>(schoolState);
+  schoolStateRef.current = schoolState;
+
+  // Enrutamiento por URL (React Router) y sesión persistida en sessionStorage para recargas en Vercel
+  const location = useLocation();
+  const navigate = useNavigate();
+  const parsedRoute = useMemo(
+    () => parseAppRoute(location.pathname),
+    [location.pathname]
+  );
+
+  const [session, setSession] = useState<UserSession | null>(() =>
+    loadStoredSession()
+  );
+  const [globalSearchQuery, setGlobalSearchQuery] = useState('');
+  const [desktopSidebarOpen, setDesktopSidebarOpen] = useState(false);
+  const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
+
+  useEffect(() => {
+    saveStoredSession(session);
+  }, [session]);
+
+  useEffect(() => {
+    document.title = getRouteDocumentTitle(parsedRoute, Boolean(session));
+  }, [parsedRoute, session]);
+
+  // Configuración de Supabase (desde .env o configurable en sesión)
+  const [supabaseConfig, setSupabaseConfig] = useState<SupabaseConnectionConfig>(() =>
+    getEnvSupabaseConfig()
+  );
+  const supabaseReady = isSupabaseConfigured(supabaseConfig);
+
+  // Estado del editor visual FPDF (sincronizado con schoolState.plantillaActiva)
+  const doc = schoolState.plantillaActiva;
+
+  const setDoc = useCallback(
+    (updater: TemplateDocument | ((prev: TemplateDocument) => TemplateDocument)) => {
+      setSchoolState((prevSchool) => {
+        const nextTemplate =
+          typeof updater === 'function'
+            ? updater(prevSchool.plantillaActiva)
+            : updater;
+        return {
+          ...prevSchool,
+          plantillaActiva: nextTemplate,
+        };
+      });
+    },
+    []
+  );
+
+  const [savedTemplates, setSavedTemplates] = useState<TemplateDocument[]>(() =>
+    loadSavedTemplates()
+  );
+
+  const [historyPast, setHistoryPast] = useState<TemplateDocument[]>([]);
+  const [historyFuture, setHistoryFuture] = useState<TemplateDocument[]>([]);
+  const lastCommittedRef = useRef<TemplateDocument>(doc);
+
+  const [selectedId, setSelectedId] = useState<string | null>(
+    doc.elements[0]?.id ?? null
+  );
+  const [selectedCell, setSelectedCell] = useState<SelectedCellRef | null>(null);
+  const [zoom, setZoom] = useState<number>(() =>
+    typeof window !== 'undefined' && window.innerWidth < 640 ? 0.45 : 0.8
+  );
+  const [mobileEditorPane, setMobileEditorPane] = useState<'lienzo' | 'inspector'>('lienzo');
+  const [showGrid, setShowGrid] = useState<boolean>(true);
+  const [previewWithData, setPreviewWithData] = useState<boolean>(false);
+
+  const [templatesModalOpen, setTemplatesModalOpen] = useState(false);
+  const [phpModalOpen, setPhpModalOpen] = useState(false);
+  const [clearDbModalOpen, setClearDbModalOpen] = useState(false);
+  const [justSaved, setJustSaved] = useState(false);
+  const [templateSaveError, setTemplateSaveError] = useState<string | null>(null);
+  const [supabaseSyncError, setSupabaseSyncError] = useState<string | null>(null);
+
+  const [remoteBootReady, setRemoteBootReady] = useState<boolean>(() => !supabaseReady);
+  const jsonInputRef = useRef<HTMLInputElement | null>(null);
+  const hasLoadedRemoteRef = useRef<boolean>(!supabaseReady);
+  const lastRemoteTemplateJsonRef = useRef<string | null>(null);
+  const studentBoletaInFlightRef = useRef<Set<string>>(new Set());
+  const studentBoletaPendingRef = useRef<Set<string>>(new Set());
+  const bankSavePromiseRef = useRef<Promise<{ ok: boolean; error?: string }> | null>(
+    null
+  );
+  const bankPendingGradesRef = useRef<Set<GradoEscolar>>(new Set());
+
+  // Persistencia local automática del estado escolar y plantilla activa
+  useEffect(() => {
+    saveLocalSchoolState(schoolState);
+    saveActiveDocument(schoolState.plantillaActiva);
+  }, [schoolState]);
+
+  // Al iniciar con env vars de Supabase configuradas, intenta cargar estado remoto si existe
+  useEffect(() => {
+    if (!supabaseReady) {
+      hasLoadedRemoteRef.current = true;
+      setRemoteBootReady(true);
+      return;
+    }
+    hasLoadedRemoteRef.current = false;
+    setRemoteBootReady(false);
+    let active = true;
+    fetchSchoolStateFromSupabase(supabaseConfig, starterTemplates[0]).then((res) => {
+      if (!active) return;
+      if (res.ok && res.state) {
+        const fetched = res.state;
+        const migrated = migrateLegacySchoolState(
+          {
+            ...fetched,
+            instrumentosEvaluacion: fetched.instrumentosEvaluacion ?? [],
+          },
+          starterTemplates[0]
+        );
+        const fetchedJson = JSON.stringify(fetched.plantillaActiva);
+        const migratedJson = JSON.stringify(migrated.plantillaActiva);
+        lastRemoteTemplateJsonRef.current =
+          fetchedJson === migratedJson ? migratedJson : null;
+        setSchoolState((prev) => {
+          const resolvedBanco: Partial<Record<GradoEscolar, IndicadorBase[]>> | undefined =
+            fetched.indicadoresBanco !== undefined
+              ? fetched.indicadoresBanco
+              : fetched.boletas.length === 0
+                ? {}
+                : undefined;
+          const next = reconcileBoletasWithIndicadoresBanco({
+            ...migrated,
+            indicadoresBanco: resolvedBanco,
+            instrumentosEvaluacion:
+              fetched.instrumentosEvaluacion !== undefined
+                ? fetched.instrumentosEvaluacion
+                : prev.instrumentosEvaluacion ?? [],
+          });
+          schoolStateRef.current = next;
+          return next;
+        });
+      }
+      hasLoadedRemoteRef.current = true;
+      setRemoteBootReady(true);
+    });
+    return () => {
+      active = false;
+    };
+  }, [supabaseReady, supabaseConfig, starterTemplates]);
+
+  // Guardado automático en Supabase de cualquier cambio en la plantilla (fuentes, ubicación, tamaños, márgenes, celdas)
+  useEffect(() => {
+    if (session?.role !== 'admin' || !supabaseReady || !hasLoadedRemoteRef.current) {
+      return;
+    }
+    const serialized = JSON.stringify(doc);
+    if (serialized === lastRemoteTemplateJsonRef.current) {
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      void pushActiveTemplateToSupabase(supabaseConfig, doc).then((res) => {
+        if (res.ok) {
+          lastRemoteTemplateJsonRef.current = serialized;
+          setTemplateSaveError(null);
+        } else if (res.error) {
+          setTemplateSaveError(res.error);
+        }
+      });
+    }, 650);
+    return () => window.clearTimeout(timer);
+  }, [doc, session?.role, supabaseReady, supabaseConfig]);
+
+  // Estado de navegación derivado directamente de la URL + refuerzo de rol
+  const effectiveTab: WorkspaceTab = useMemo(() => {
+    if (!session) return 'boletas';
+    if (session.role === 'admin' && parsedRoute.kind === 'plantilla') {
+      return 'editor';
+    }
+    if (session.role === 'admin' && parsedRoute.kind === 'supabase') {
+      return 'supabase';
+    }
+    return 'boletas';
+  }, [session, parsedRoute]);
+
+  const schoolSection: WorkspaceSection = useMemo(() => {
+    if (!session) return 'boletas';
+    switch (parsedRoute.kind) {
+      case 'indicadores':
+        return 'indicadores';
+      case 'directora_maestras':
+        return session.role === 'admin' ? 'plantel_maestras' : 'boletas';
+      case 'importar_pdfs':
+        return session.role === 'admin' ? 'importar_pdfs' : 'boletas';
+      case 'instrumentos':
+        return session.role === 'admin' ? 'instrumentos_beta' : 'boletas';
+      default:
+        return 'boletas';
+    }
+  }, [session, parsedRoute]);
+
+  const showBoletaHeaderEditor =
+    parsedRoute.kind === 'boletas' && parsedRoute.showHeaderPanel;
+  const showTeacherProfileEditor =
+    session?.role === 'teacher' &&
+    parsedRoute.kind === 'boletas' &&
+    parsedRoute.showTeacherProfilePanel;
+  const selectedStudentId =
+    parsedRoute.kind === 'boletas' ? parsedRoute.studentId : null;
+  const routeGradeFilter: 'Todos' | GradoEscolar | null =
+    parsedRoute.kind === 'boletas'
+      ? parsedRoute.gradeFilter ??
+        (parsedRoute.studentId ||
+        parsedRoute.showHeaderPanel ||
+        parsedRoute.showTeacherProfilePanel
+          ? null
+          : 'Todos')
+      : null;
+  const routeBankGrade: GradoEscolar | null =
+    parsedRoute.kind === 'indicadores' ? parsedRoute.grado : null;
+
+  // Redirecciones automáticas según autenticación, rol y validez de ruta
+  useEffect(() => {
+    if (!session) {
+      if (parsedRoute.kind !== 'login') {
+        if (parsedRoute.kind === 'root') {
+          navigate(APP_ROUTES.login, { replace: true });
+        } else {
+          const intended = `${location.pathname}${location.search}`;
+          navigate(
+            `${APP_ROUTES.login}?redirect=${encodeURIComponent(intended)}`,
+            { replace: true }
+          );
+        }
+      }
+      return;
+    }
+
+    if (parsedRoute.kind === 'root' || parsedRoute.kind === 'login') {
+      const redirectParam = new URLSearchParams(location.search).get('redirect');
+      navigate(sanitizePostLoginRedirect(redirectParam, session), {
+        replace: true,
+      });
+      return;
+    }
+
+    if (parsedRoute.kind === 'plantilla' && parsedRoute.isLegacyAlias) {
+      navigate(APP_ROUTES.plantilla, { replace: true });
+      return;
+    }
+
+    if (
+      session.role !== 'admin' &&
+      (parsedRoute.kind === 'directora_maestras' ||
+        parsedRoute.kind === 'importar_pdfs' ||
+        parsedRoute.kind === 'instrumentos' ||
+        parsedRoute.kind === 'plantilla' ||
+        parsedRoute.kind === 'supabase')
+    ) {
+      navigate(APP_ROUTES.boletas, { replace: true });
+      return;
+    }
+
+    if (
+      session.role === 'admin' &&
+      parsedRoute.kind === 'boletas' &&
+      parsedRoute.showTeacherProfilePanel
+    ) {
+      navigate(APP_ROUTES.boletas, { replace: true });
+      return;
+    }
+
+    if (
+      parsedRoute.kind === 'indicadores' &&
+      (parsedRoute.invalidSlug ||
+        (parsedRoute.grado && !hasSessionGradeAccess(session, parsedRoute.grado)))
+    ) {
+      navigate(APP_ROUTES.indicadores, { replace: true });
+      return;
+    }
+
+    if (
+      parsedRoute.kind === 'boletas' &&
+      parsedRoute.gradeFilter &&
+      !hasSessionGradeAccess(session, parsedRoute.gradeFilter)
+    ) {
+      navigate(APP_ROUTES.boletas, { replace: true });
+      return;
+    }
+
+    if (
+      remoteBootReady &&
+      parsedRoute.kind === 'boletas' &&
+      parsedRoute.studentId &&
+      schoolState.estudiantes.length > 0
+    ) {
+      const targetStudent = schoolState.estudiantes.find(
+        (e) => e.id === parsedRoute.studentId
+      );
+      if (!targetStudent || !hasSessionGradeAccess(session, targetStudent.grado)) {
+        navigate(APP_ROUTES.boletas, { replace: true });
+      }
+    }
+  }, [
+    session,
+    parsedRoute,
+    location.pathname,
+    location.search,
+    navigate,
+    remoteBootReady,
+    schoolState.estudiantes,
+  ]);
+
+  const gradeIndicatorsBank = useMemo<Record<GradoEscolar, IndicadorBase[]>>(() => {
+    const result = {} as Record<GradoEscolar, IndicadorBase[]>;
+    for (const grado of GRADOS_ESCOLARES) {
+      const stored = schoolState.indicadoresBanco?.[grado];
+      if (stored && stored.length > 0) {
+        result[grado] = stored;
+      } else {
+        const seen = new Set<string>();
+        const derived: IndicadorBase[] = [];
+        for (const bol of schoolState.boletas) {
+          if (bol.grado !== grado) continue;
+          for (const ind of bol.indicadores) {
+            const dedupeKey = `${ind.area.trim().toLowerCase()}::${ind.descripcion.trim().toLowerCase()}`;
+            if (!seen.has(dedupeKey)) {
+              seen.add(dedupeKey);
+              derived.push({
+                id: ind.id,
+                area: ind.area,
+                descripcion: ind.descripcion,
+                vineta: normalizeIndicadorVineta(ind.vineta),
+              });
+            }
+          }
+        }
+        result[grado] = derived;
+      }
+    }
+    return result;
+  }, [schoolState.indicadoresBanco, schoolState.boletas]);
+
+  const applyDocWithHistory = useCallback(
+    (updater: (prev: TemplateDocument) => TemplateDocument) => {
+      setDoc((prev) => {
+        const next = updater(prev);
+        setHistoryPast((past) => [...past.slice(-29), cloneDoc(prev)]);
+        setHistoryFuture([]);
+        lastCommittedRef.current = next;
+        return next;
+      });
+    },
+    [setDoc]
+  );
+
+  const commitHistorySnapshot = useCallback(() => {
+    setHistoryPast((past) => [...past.slice(-29), cloneDoc(lastCommittedRef.current)]);
+    setHistoryFuture([]);
+    lastCommittedRef.current = doc;
+  }, [doc]);
+
+  const handleUndo = useCallback(() => {
+    setHistoryPast((past) => {
+      if (past.length === 0) return past;
+      const previous = past[past.length - 1];
+      setHistoryFuture((future) => [cloneDoc(doc), ...future.slice(0, 29)]);
+      lastCommittedRef.current = previous;
+      setDoc(previous);
+      setSelectedId(null);
+      setSelectedCell(null);
+      return past.slice(0, -1);
+    });
+  }, [doc, setDoc]);
+
+  const handleRedo = useCallback(() => {
+    setHistoryFuture((future) => {
+      if (future.length === 0) return future;
+      const next = future[0];
+      setHistoryPast((past) => [...past.slice(-29), cloneDoc(doc)]);
+      lastCommittedRef.current = next;
+      setDoc(next);
+      setSelectedId(null);
+      setSelectedCell(null);
+      return future.slice(1);
+    });
+  }, [doc, setDoc]);
+
+  const selectedElement = useMemo(
+    () => doc.elements.find((el) => el.id === selectedId) ?? null,
+    [doc.elements, selectedId]
+  );
+
+  const activeTextStyle: TextStyle | null = useMemo(() => {
+    if (!selectedElement) return null;
+    if (selectedElement.type === 'text') {
+      return selectedElement.textStyle;
+    }
+    if (
+      selectedElement.type === 'table' &&
+      selectedCell &&
+      selectedCell.elementId === selectedElement.id
+    ) {
+      return (
+        selectedElement.cells[selectedCell.row]?.[selectedCell.col]?.textStyle ?? null
+      );
+    }
+    return null;
+  }, [selectedElement, selectedCell]);
+
+  const activeFillColor: string | null = useMemo(() => {
+    if (!selectedElement) return null;
+    if (selectedElement.type === 'text') {
+      return selectedElement.appearance.fillColor;
+    }
+    if (selectedElement.type === 'rect') {
+      return selectedElement.fillColor;
+    }
+    if (
+      selectedElement.type === 'table' &&
+      selectedCell &&
+      selectedCell.elementId === selectedElement.id
+    ) {
+      return (
+        selectedElement.cells[selectedCell.row]?.[selectedCell.col]?.fillColor ?? null
+      );
+    }
+    return null;
+  }, [selectedElement, selectedCell]);
+
+  const hasTextSelection = Boolean(activeTextStyle);
+
+  // Datos de previsualización en el editor sincronizados con el primer alumno + directora general
+  const editorSampleData = useMemo(() => {
+    const firstEst = schoolState.estudiantes[0];
+    const firstBol = firstEst
+      ? schoolState.boletas.find((b) => b.estudianteId === firstEst.id)
+      : undefined;
+    if (firstEst && firstBol) {
+      return {
+        ...doc.sampleData,
+        ...buildBoletaSampleMap(
+          schoolState.configuracionPlantel,
+          firstEst,
+          firstBol
+        ),
+      };
+    }
+    return {
+      ...doc.sampleData,
+      plantel_nombre: schoolState.configuracionPlantel.nombrePlantel,
+      plantel_codigo: schoolState.configuracionPlantel.codigoPlantel ?? 'PD-00130705',
+      anio_escolar: schoolState.configuracionPlantel.anioEscolar,
+      directora_nombre: schoolState.configuracionPlantel.nombreDirectora,
+      directora_cargo: schoolState.configuracionPlantel.cargoDirectora,
+    };
+  }, [schoolState, doc.sampleData]);
+
+  const handleUpdateElement = useCallback(
+    (id: string, patch: Partial<CanvasElement>, recordHistory = true) => {
+      const updater = (prev: TemplateDocument): TemplateDocument => ({
+        ...prev,
+        elements: prev.elements.map((el) => {
+          if (el.id !== id) return el;
+          let resolvedPatch = patch;
+          if (el.type === 'table') {
+            const tPatch = patch as Partial<TableElement>;
+            const nextExtras: Partial<TableElement> = {};
+            if (
+              typeof tPatch.widthMm === 'number' &&
+              tPatch.columnWidthsMm === undefined &&
+              tPatch.cells === undefined
+            ) {
+              Object.assign(nextExtras, scaleTableWidthMm(el, tPatch.widthMm));
+            }
+            if (
+              typeof tPatch.heightMm === 'number' &&
+              tPatch.rowHeightsMm === undefined
+            ) {
+              Object.assign(nextExtras, scaleTableHeightMm(el, tPatch.heightMm));
+            }
+            if (Object.keys(nextExtras).length > 0) {
+              resolvedPatch = { ...patch, ...nextExtras };
+            }
+          }
+          return { ...el, ...resolvedPatch } as CanvasElement;
+        }),
+      });
+      if (recordHistory) {
+        applyDocWithHistory(updater);
+      } else {
+        setDoc(updater);
+      }
+    },
+    [applyDocWithHistory, setDoc]
+  );
+
+  const handleDeleteElement = useCallback(
+    (id: string) => {
+      applyDocWithHistory((prev) => ({
+        ...prev,
+        elements: prev.elements.filter((el) => el.id !== id),
+      }));
+      if (selectedId === id) {
+        setSelectedId(null);
+        setSelectedCell(null);
+      }
+    },
+    [applyDocWithHistory, selectedId]
+  );
+
+  // Atajos de teclado solo activos en el editor del Administrador
+  useEffect(() => {
+    if (effectiveTab !== 'editor' || !session) return;
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const isEditingInput =
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable);
+
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
+        if (isEditingInput) return;
+        e.preventDefault();
+        if (e.shiftKey) {
+          handleRedo();
+        } else {
+          handleUndo();
+        }
+        return;
+      }
+
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') {
+        if (isEditingInput) return;
+        e.preventDefault();
+        handleRedo();
+        return;
+      }
+
+      if (isEditingInput) return;
+
+      if ((e.key === 'Delete' || e.key === 'Backspace') && selectedId) {
+        e.preventDefault();
+        handleDeleteElement(selectedId);
+        return;
+      }
+
+      if (
+        selectedElement &&
+        !selectedElement.locked &&
+        ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.key)
+      ) {
+        e.preventDefault();
+        const step = e.shiftKey ? 0.5 : 1;
+        const dx = e.key === 'ArrowRight' ? step : e.key === 'ArrowLeft' ? -step : 0;
+        const dy = e.key === 'ArrowDown' ? step : e.key === 'ArrowUp' ? -step : 0;
+        handleUpdateElement(
+          selectedElement.id,
+          {
+            xMm: Math.max(0, roundMm(selectedElement.xMm + dx)),
+            yMm: Math.max(0, roundMm(selectedElement.yMm + dy)),
+          },
+          true
+        );
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [
+    effectiveTab,
+    session,
+    handleUndo,
+    handleRedo,
+    selectedId,
+    selectedElement,
+    handleDeleteElement,
+    handleUpdateElement,
+  ]);
+
+  // Cola serializada y coalescente por estudiante para evitar carreras al evaluar indicadores
+  const enqueueStudentAndBoletaSave = useCallback(
+    async (studentId: string) => {
+      if (!supabaseReady) return;
+      if (studentBoletaInFlightRef.current.has(studentId)) {
+        studentBoletaPendingRef.current.add(studentId);
+        return;
+      }
+
+      studentBoletaInFlightRef.current.add(studentId);
+      try {
+        while (true) {
+          studentBoletaPendingRef.current.delete(studentId);
+          const latest = schoolStateRef.current;
+          const student = latest.estudiantes.find((e) => e.id === studentId);
+          const boleta = latest.boletas.find((b) => b.estudianteId === studentId);
+
+          if (student && boleta) {
+            const res = await pushEstudianteAndBoleta(
+              supabaseConfig,
+              student,
+              boleta
+            );
+            if (!res.ok) {
+              setSupabaseSyncError(
+                res.error ??
+                  'No se pudo guardar la evaluación del estudiante en Supabase.'
+              );
+            } else {
+              setSupabaseSyncError(null);
+            }
+          } else if (student) {
+            const res = await pushEstudiantesBatch(supabaseConfig, [student]);
+            if (!res.ok) {
+              setSupabaseSyncError(
+                res.error ?? 'No se pudo guardar el estudiante en Supabase.'
+              );
+            } else {
+              setSupabaseSyncError(null);
+            }
+          }
+
+          if (!studentBoletaPendingRef.current.has(studentId)) {
+            break;
+          }
+        }
+      } finally {
+        studentBoletaInFlightRef.current.delete(studentId);
+      }
+    },
+    [supabaseReady, supabaseConfig]
+  );
+
+  // Manejadores de datos escolares (con persistencia opcional a Supabase)
+  const handleUpdatePlantel = (patch: Partial<ConfiguracionPlantel>) => {
+    if (session?.role !== 'admin') return;
+    const prev = schoolStateRef.current;
+    const nextPlantel: ConfiguracionPlantel = {
+      ...prev.configuracionPlantel,
+      ...patch,
+      updatedAt: new Date().toISOString(),
+    };
+    const nextState: SchoolDatabaseState = {
+      ...prev,
+      configuracionPlantel: nextPlantel,
+    };
+    schoolStateRef.current = nextState;
+    setSchoolState(nextState);
+    if (supabaseReady) {
+      void pushConfiguracionPlantelStrict(supabaseConfig, nextPlantel).then((res) => {
+        if (!res.ok) {
+          setSupabaseSyncError(
+            res.error ?? 'No se pudo guardar la configuración del plantel en Supabase.'
+          );
+        } else {
+          setSupabaseSyncError(null);
+        }
+      });
+    }
+  };
+
+  const handleSaveAdminUsername = async (
+    rawUsuario: string
+  ): Promise<{
+    ok: boolean;
+    savedUsuario?: string;
+    verifiedInDb: boolean;
+    missingColumn?: boolean;
+    error?: string;
+  }> => {
+    if (session?.role !== 'admin') {
+      return {
+        ok: false,
+        verifiedInDb: false,
+        error: 'Solo el Administrador puede editar el usuario administrador.',
+      };
+    }
+
+    const prev = schoolStateRef.current;
+    const validation = validateAdminUsername(rawUsuario, prev.maestras);
+    if (!validation.valid) {
+      return {
+        ok: false,
+        verifiedInDb: false,
+        error: validation.error,
+      };
+    }
+
+    const nextPlantel: ConfiguracionPlantel = {
+      ...prev.configuracionPlantel,
+      usuarioAdmin: validation.normalized,
+      updatedAt: new Date().toISOString(),
+    };
+    const nextState: SchoolDatabaseState = {
+      ...prev,
+      configuracionPlantel: nextPlantel,
+    };
+    schoolStateRef.current = nextState;
+    setSchoolState(nextState);
+    setSession((cur) =>
+      cur && cur.role === 'admin'
+        ? { ...cur, usuario: validation.normalized }
+        : cur
+    );
+
+    if (!supabaseReady) {
+      return {
+        ok: true,
+        savedUsuario: validation.normalized,
+        verifiedInDb: false,
+      };
+    }
+
+    const pushRes = await pushConfiguracionPlantelStrict(supabaseConfig, nextPlantel);
+    if (pushRes.missingAdminUserColumn) {
+      return {
+        ok: false,
+        savedUsuario: validation.normalized,
+        verifiedInDb: false,
+        missingColumn: true,
+        error:
+          'La columna usuario_admin aún no existe en la tabla configuracion_plantel de Supabase.',
+      };
+    }
+    if (!pushRes.ok) {
+      return {
+        ok: false,
+        savedUsuario: validation.normalized,
+        verifiedInDb: false,
+        error:
+          pushRes.error ?? 'No se pudo guardar el usuario administrador en Supabase.',
+      };
+    }
+
+    const verifyRes = await verifyAdminUsernameInSupabase(
+      supabaseConfig,
+      validation.normalized
+    );
+    if (!verifyRes.ok) {
+      return {
+        ok: false,
+        savedUsuario: validation.normalized,
+        verifiedInDb: false,
+        missingColumn: verifyRes.missingColumn,
+        error:
+          verifyRes.error ??
+          'Se guardó el registro, pero no se pudo confirmar en Supabase.',
+      };
+    }
+
+    setSupabaseSyncError(null);
+    return {
+      ok: true,
+      savedUsuario: verifyRes.dbUsuarioAdmin ?? validation.normalized,
+      verifiedInDb: true,
+    };
+  };
+
+  const handleVerifyAdminInDb = async (): Promise<{
+    ok: boolean;
+    existsInDb: boolean;
+    dbUsuarioAdmin?: string;
+    matchesExpected: boolean;
+    missingColumn?: boolean;
+    notConnected?: boolean;
+    error?: string;
+  }> => {
+    if (!supabaseReady) {
+      return {
+        ok: false,
+        existsInDb: false,
+        matchesExpected: false,
+        notConnected: true,
+        error: 'Supabase no está conectado en esta sesión (solo guardado local).',
+      };
+    }
+
+    const currentAdmin =
+      normalizeAdminUsername(
+        schoolStateRef.current.configuracionPlantel.usuarioAdmin ?? ''
+      ) || DEFAULT_ADMIN_USERNAME;
+
+    let verifyRes = await verifyAdminUsernameInSupabase(
+      supabaseConfig,
+      currentAdmin
+    );
+
+    if (!verifyRes.existsInDb && !verifyRes.missingColumn) {
+      const seedRes = await pushConfiguracionPlantelStrict(
+        supabaseConfig,
+        {
+          ...schoolStateRef.current.configuracionPlantel,
+          usuarioAdmin: currentAdmin,
+        }
+      );
+      if (seedRes.missingAdminUserColumn) {
+        return {
+          ok: false,
+          existsInDb: false,
+          matchesExpected: false,
+          missingColumn: true,
+          error:
+            'La columna usuario_admin aún no existe en la tabla configuracion_plantel de Supabase.',
+        };
+      }
+      if (seedRes.ok) {
+        verifyRes = await verifyAdminUsernameInSupabase(
+          supabaseConfig,
+          currentAdmin
+        );
+      }
+    }
+
+    return verifyRes;
+  };
+
+  const handleSaveMaestra = async (
+    maestra: Maestra
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (session?.role !== 'admin') {
+      return { ok: false, error: 'Solo el Administrador puede modificar maestras.' };
+    }
+    const prev = schoolStateRef.current;
+    const validation = validateTeacherUsername(
+      maestra.usuario,
+      prev.maestras,
+      maestra.id,
+      prev.configuracionPlantel.usuarioAdmin
+    );
+    if (!validation.valid) {
+      return { ok: false, error: validation.error };
+    }
+
+    const normalizedMaestra: Maestra = {
+      ...maestra,
+      nombre: maestra.nombre.trim(),
+      usuario: validation.normalized,
+      grados: parseGradosField(maestra.grados, maestra.grado),
+    };
+
+    const exists = prev.maestras.some((m) => m.id === normalizedMaestra.id);
+    const nextList = (
+      exists
+        ? prev.maestras.map((m) =>
+            m.id === normalizedMaestra.id ? normalizedMaestra : m
+          )
+        : [...prev.maestras, normalizedMaestra]
+    ).sort(compareMaestrasByGrado);
+    const nextState: SchoolDatabaseState = { ...prev, maestras: nextList };
+    schoolStateRef.current = nextState;
+    setSchoolState(nextState);
+
+    if (supabaseReady) {
+      const res = await pushMaestra(supabaseConfig, normalizedMaestra);
+      if (!res.ok) {
+        return {
+          ok: false,
+          error:
+            res.error ??
+            'No se pudo guardar la maestra en Supabase. Verifica que el usuario no esté repetido.',
+        };
+      }
+    }
+    return { ok: true };
+  };
+
+  const handleVerifyAndRepairTeachersInDb = async (): Promise<{
+    ok: boolean;
+    repairedUsersCount: number;
+    activatedCount: number;
+    createdFromBoletasCount: number;
+    totalMaestras: number;
+    error?: string;
+  }> => {
+    if (session?.role !== 'admin') {
+      return {
+        ok: false,
+        repairedUsersCount: 0,
+        activatedCount: 0,
+        createdFromBoletasCount: 0,
+        totalMaestras: schoolState.maestras.length,
+        error: 'Solo el Administrador puede verificar y reparar la base de datos.',
+      };
+    }
+
+    let baseState = schoolStateRef.current;
+    if (supabaseReady) {
+      const remoteRes = await fetchSchoolStateFromSupabase(
+        supabaseConfig,
+        starterTemplates[0]
+      );
+      if (remoteRes.ok && remoteRes.state) {
+        const remoteIds = new Set(remoteRes.state.maestras.map((m) => m.id));
+        const localOnlyMaestras = schoolStateRef.current.maestras.filter(
+          (m) => !remoteIds.has(m.id)
+        );
+        baseState = {
+          ...remoteRes.state,
+          maestras: [...remoteRes.state.maestras, ...localOnlyMaestras],
+          instrumentosEvaluacion:
+            remoteRes.state.instrumentosEvaluacion !== undefined
+              ? remoteRes.state.instrumentosEvaluacion
+              : schoolStateRef.current.instrumentosEvaluacion ?? [],
+        };
+      }
+    }
+
+    const result = reconcileAndRepairMaestras(
+      baseState.maestras,
+      baseState.boletas,
+      baseState.estudiantes,
+      baseState.configuracionPlantel.usuarioAdmin
+    );
+
+    const nextState: SchoolDatabaseState = {
+      ...schoolStateRef.current,
+      ...baseState,
+      instrumentosEvaluacion:
+        baseState.instrumentosEvaluacion ??
+        schoolStateRef.current.instrumentosEvaluacion ??
+        [],
+      maestras: result.maestras,
+    };
+    schoolStateRef.current = nextState;
+    setSchoolState(nextState);
+
+    if (supabaseReady) {
+      const toPush =
+        result.touchedMaestras.length > 0
+          ? result.touchedMaestras
+          : result.maestras;
+      const pushRes = await pushMaestrasBatch(supabaseConfig, toPush);
+      if (!pushRes.ok) {
+        return {
+          ok: false,
+          repairedUsersCount: result.repairedUsersCount,
+          activatedCount: result.activatedCount,
+          createdFromBoletasCount: result.createdFromBoletasCount,
+          totalMaestras: result.maestras.length,
+          error:
+            pushRes.error ??
+            'Se repararon localmente, pero ocurrió un error al sincronizar con Supabase.',
+        };
+      }
+    }
+
+    return {
+      ok: true,
+      repairedUsersCount: result.repairedUsersCount,
+      activatedCount: result.activatedCount,
+      createdFromBoletasCount: result.createdFromBoletasCount,
+      totalMaestras: result.maestras.length,
+    };
+  };
+
+  const handleDeleteMaestra = (id: string) => {
+    if (session?.role !== 'admin') return;
+    const prev = schoolStateRef.current;
+    const nextState: SchoolDatabaseState = {
+      ...prev,
+      maestras: prev.maestras.filter((m) => m.id !== id),
+    };
+    schoolStateRef.current = nextState;
+    setSchoolState(nextState);
+    if (supabaseReady) {
+      void removeMaestraFromSupabase(supabaseConfig, id).then((res) => {
+        if (!res.ok) {
+          setSupabaseSyncError(
+            res.error ?? 'No se pudo eliminar la maestra en Supabase.'
+          );
+        } else {
+          setSupabaseSyncError(null);
+        }
+      });
+    }
+  };
+
+  const handleUpdateOwnTeacherProfile = (
+    newName: string,
+    applyToGradeBoletas: boolean
+  ) => {
+    if (!session || session.role !== 'teacher') return;
+    const allowedGrados = getSessionGrados(session);
+    if (allowedGrados.length === 0) return;
+    const trimmed = newName.trim();
+    if (!trimmed) return;
+
+    setSession((prev) => (prev ? { ...prev, displayName: trimmed } : prev));
+    const prev = schoolStateRef.current;
+    const touchedMaestras: Maestra[] = [];
+    const nextMaestras = prev.maestras.map((m) => {
+      const sharesGrade = getMaestraGrados(m).some((g) =>
+        allowedGrados.includes(g)
+      );
+      if ((session.maestraId && m.id === session.maestraId) || sharesGrade) {
+        const updated = { ...m, nombre: trimmed };
+        touchedMaestras.push(updated);
+        return updated;
+      }
+      return m;
+    });
+
+    const touchedBoletas: BoletaInforme[] = [];
+    const now = new Date().toISOString();
+    const nextBoletas = applyToGradeBoletas
+      ? prev.boletas.map((b) => {
+          if (hasSessionGradeAccess(session, b.grado)) {
+            const updatedBol = {
+              ...b,
+              docenteNombre: trimmed,
+              updatedAt: now,
+            };
+            touchedBoletas.push(updatedBol);
+            return updatedBol;
+          }
+          return b;
+        })
+      : prev.boletas;
+
+    const nextState: SchoolDatabaseState = {
+      ...prev,
+      maestras: nextMaestras,
+      boletas: nextBoletas,
+    };
+    schoolStateRef.current = nextState;
+    setSchoolState(nextState);
+
+    if (supabaseReady) {
+      void (async () => {
+        if (touchedMaestras.length > 0) {
+          const mRes = await pushMaestrasBatch(supabaseConfig, touchedMaestras);
+          if (!mRes.ok) {
+            setSupabaseSyncError(
+              mRes.error ?? 'No se pudo guardar el nombre de la docente en Supabase.'
+            );
+            return;
+          }
+        }
+        if (touchedBoletas.length > 0) {
+          const bRes = await pushBoletasBatch(
+            supabaseConfig,
+            touchedBoletas,
+            undefined,
+            nextState.estudiantes
+          );
+          if (!bRes.ok) {
+            setSupabaseSyncError(
+              bRes.error ?? 'No se pudieron actualizar las boletas en Supabase.'
+            );
+            return;
+          }
+        }
+        setSupabaseSyncError(null);
+      })();
+    }
+  };
+
+  const handleUpdateGradeBoletaDefaults = (
+    targetGrado: GradoEscolar | 'Todos',
+    defaults: {
+      titulo: string;
+      proyectoAprendizaje: string;
+      fechaEntrega: string;
+    }
+  ) => {
+    if (!session) return;
+    const allowedGrados = getSessionGrados(session);
+
+    const matchesScope = (boletaGrado: GradoEscolar): boolean => {
+      if (session.role === 'admin') {
+        return targetGrado === 'Todos' || boletaGrado === targetGrado;
+      }
+      if (targetGrado !== 'Todos' && allowedGrados.includes(targetGrado)) {
+        return boletaGrado === targetGrado;
+      }
+      return allowedGrados.includes(boletaGrado);
+    };
+
+    const prev = schoolStateRef.current;
+    const now = new Date().toISOString();
+    const touchedBoletas: BoletaInforme[] = [];
+    const nextBoletas = prev.boletas.map((b) => {
+      if (matchesScope(b.grado)) {
+        const updatedBol: BoletaInforme = {
+          ...b,
+          titulo: defaults.titulo,
+          proyectoAprendizaje: defaults.proyectoAprendizaje,
+          fechaEntrega: defaults.fechaEntrega,
+          updatedAt: now,
+        };
+        touchedBoletas.push(updatedBol);
+        return updatedBol;
+      }
+      return b;
+    });
+
+    const nextState: SchoolDatabaseState = {
+      ...prev,
+      boletas: nextBoletas,
+    };
+    schoolStateRef.current = nextState;
+    setSchoolState(nextState);
+
+    if (supabaseReady && touchedBoletas.length > 0) {
+      void pushBoletasBatch(
+        supabaseConfig,
+        touchedBoletas,
+        undefined,
+        nextState.estudiantes
+      ).then((res) => {
+        if (!res.ok) {
+          setSupabaseSyncError(
+            res.error ?? 'No se pudo guardar el encabezado de las boletas en Supabase.'
+          );
+        } else {
+          setSupabaseSyncError(null);
+        }
+      });
+    }
+  };
+
+  const handleUpdateGradeFechaEntrega = (
+    targetGrado: GradoEscolar | 'Todos',
+    fechaEntrega: string
+  ) => {
+    if (!session) return;
+    const allowedGrados = getSessionGrados(session);
+    const cleanFecha = fechaEntrega.trim();
+    if (!cleanFecha) return;
+
+    const matchesScope = (boletaGrado: GradoEscolar): boolean => {
+      if (session.role === 'admin') {
+        return targetGrado === 'Todos' || boletaGrado === targetGrado;
+      }
+      if (targetGrado !== 'Todos' && allowedGrados.includes(targetGrado)) {
+        return boletaGrado === targetGrado;
+      }
+      return allowedGrados.includes(boletaGrado);
+    };
+
+    const prev = schoolStateRef.current;
+    const now = new Date().toISOString();
+    const touchedBoletas: BoletaInforme[] = [];
+    const nextBoletas = prev.boletas.map((b) => {
+      if (matchesScope(b.grado)) {
+        const updatedBol: BoletaInforme = {
+          ...b,
+          fechaEntrega: cleanFecha,
+          updatedAt: now,
+        };
+        touchedBoletas.push(updatedBol);
+        return updatedBol;
+      }
+      return b;
+    });
+
+    const nextState: SchoolDatabaseState = {
+      ...prev,
+      boletas: nextBoletas,
+    };
+    schoolStateRef.current = nextState;
+    setSchoolState(nextState);
+
+    if (supabaseReady && touchedBoletas.length > 0) {
+      void pushBoletasBatch(
+        supabaseConfig,
+        touchedBoletas,
+        undefined,
+        nextState.estudiantes
+      ).then((res) => {
+        if (!res.ok) {
+          setSupabaseSyncError(
+            res.error ?? 'No se pudo guardar la fecha de entrega en Supabase.'
+          );
+        } else {
+          setSupabaseSyncError(null);
+        }
+      });
+    }
+  };
+
+  const buildGradeIndicatorsMap = (
+    stateSnapshot: SchoolDatabaseState
+  ): Record<GradoEscolar, IndicadorBase[]> => {
+    const map = {} as Record<GradoEscolar, IndicadorBase[]>;
+    for (const g of GRADOS_ESCOLARES) {
+      const stored = stateSnapshot.indicadoresBanco?.[g];
+      if (stored && stored.length > 0) {
+        map[g] = stored;
+      } else {
+        const seen = new Set<string>();
+        const derived: IndicadorBase[] = [];
+        for (const bol of stateSnapshot.boletas) {
+          if (bol.grado !== g) continue;
+          for (const ind of bol.indicadores) {
+            const dedupeKey = `${ind.area.trim().toLowerCase()}::${ind.descripcion.trim().toLowerCase()}`;
+            if (!seen.has(dedupeKey)) {
+              seen.add(dedupeKey);
+              derived.push({
+                id: ind.id,
+                area: ind.area,
+                descripcion: ind.descripcion,
+                vineta: normalizeIndicadorVineta(ind.vineta),
+              });
+            }
+          }
+        }
+        map[g] = derived;
+      }
+    }
+    return map;
+  };
+
+  // Cola serializada para guardar banco de indicadores + boletas de los grados afectados sin carreras ni errores FK
+  const enqueueBankAndGradeBoletasSave = useCallback(
+    (affectedGrados: GradoEscolar[]): Promise<{ ok: boolean; error?: string }> => {
+      if (!supabaseReady) return Promise.resolve({ ok: true });
+      for (const g of affectedGrados) {
+        bankPendingGradesRef.current.add(g);
+      }
+      if (bankSavePromiseRef.current) {
+        return bankSavePromiseRef.current;
+      }
+
+      const promise = (async (): Promise<{ ok: boolean; error?: string }> => {
+        let lastError: string | undefined;
+        try {
+          while (bankPendingGradesRef.current.size > 0) {
+            const batchGrados = Array.from(bankPendingGradesRef.current);
+            bankPendingGradesRef.current.clear();
+
+            const latest = schoolStateRef.current;
+            const latestBanco: Partial<Record<GradoEscolar, IndicadorBase[]>> = {
+              ...buildGradeIndicatorsMap(latest),
+              ...(latest.indicadoresBanco ?? {}),
+            };
+
+            const bankRes = await pushIndicadoresBancoToSupabase(
+              supabaseConfig,
+              latestBanco
+            );
+            if (!bankRes.ok) {
+              lastError =
+                bankRes.error ??
+                'No se pudo guardar el banco de indicadores en Supabase.';
+              setSupabaseSyncError(lastError);
+              continue;
+            }
+
+            const targetStudents = latest.estudiantes.filter((e) =>
+              batchGrados.includes(e.grado)
+            );
+            const targetBoletas = latest.boletas.filter((b) =>
+              batchGrados.includes(b.grado)
+            );
+            if (targetBoletas.length > 0) {
+              const bolRes = await pushBoletasBatch(
+                supabaseConfig,
+                targetBoletas,
+                undefined,
+                targetStudents
+              );
+              if (!bolRes.ok) {
+                lastError =
+                  bolRes.error ??
+                  'Los indicadores se guardaron en el banco, pero falló la actualización de boletas en Supabase.';
+                setSupabaseSyncError(lastError);
+                continue;
+              }
+            }
+
+            lastError = undefined;
+            setSupabaseSyncError(null);
+          }
+          return lastError ? { ok: false, error: lastError } : { ok: true };
+        } finally {
+          bankSavePromiseRef.current = null;
+        }
+      })();
+
+      bankSavePromiseRef.current = promise;
+      return promise;
+    },
+    [supabaseReady, supabaseConfig]
+  );
+
+  const handleSaveGradeIndicatorsBank = async (
+    grado: GradoEscolar,
+    nextBank: IndicadorBase[]
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (session?.role === 'teacher' && !hasSessionGradeAccess(session, grado)) {
+      return { ok: false, error: 'Sin permisos para editar indicadores de este grado.' };
+    }
+
+    const prev = schoolStateRef.current;
+    const now = new Date().toISOString();
+    const nextBoletas = prev.boletas.map((b) => {
+      if (b.grado !== grado) return b;
+
+      const nextIndicadores: IndicadorEvaluado[] = nextBank.map((base) => {
+        const existingById = b.indicadores.find((i) => i.id === base.id);
+        const existingByText =
+          existingById ??
+          b.indicadores.find(
+            (i) =>
+              i.area.trim().toLowerCase() === base.area.trim().toLowerCase() &&
+              i.descripcion.trim().toLowerCase() ===
+                base.descripcion.trim().toLowerCase()
+          );
+        return {
+          id: base.id,
+          area: base.area,
+          descripcion: base.descripcion,
+          nivel: existingByText?.nivel ?? '',
+          vineta: normalizeIndicadorVineta(base.vineta),
+        };
+      });
+
+      return {
+        ...b,
+        indicadores: nextIndicadores,
+        updatedAt: now,
+      };
+    });
+
+    const nextBanco: Partial<Record<GradoEscolar, IndicadorBase[]>> = {
+      ...buildGradeIndicatorsMap(prev),
+      [grado]: nextBank,
+    };
+
+    const nextState: SchoolDatabaseState = {
+      ...prev,
+      indicadoresBanco: nextBanco,
+      boletas: nextBoletas,
+    };
+    schoolStateRef.current = nextState;
+    setSchoolState(nextState);
+
+    if (supabaseReady) {
+      return enqueueBankAndGradeBoletasSave([grado]);
+    }
+    return { ok: true };
+  };
+
+  const handleAddIndicatorToGrades = (
+    targetGrados: GradoEscolar[],
+    indicator: Omit<IndicadorBase, 'id'>
+  ): {
+    ok: boolean;
+    duplicates?: Array<{ grado: GradoEscolar; existing: IndicadorBase }>;
+  } => {
+    if (!session) return { ok: false };
+    const allowedGrados = Array.from(
+      new Set(
+        targetGrados.filter(
+          (g) => session.role === 'admin' || hasSessionGradeAccess(session, g)
+        )
+      )
+    );
+    if (allowedGrados.length === 0) return { ok: false };
+
+    const cleanArea = indicator.area.trim() || 'General';
+    const cleanDesc = indicator.descripcion.trim();
+    const cleanVineta = normalizeIndicadorVineta(indicator.vineta);
+    if (!cleanDesc) return { ok: false };
+
+    const normDesc = cleanDesc.replace(/\s+/g, ' ').toLowerCase();
+    const prev = schoolStateRef.current;
+    const currentBankMap = buildGradeIndicatorsMap(prev);
+
+    const duplicates: Array<{ grado: GradoEscolar; existing: IndicadorBase }> = [];
+    for (const grado of allowedGrados) {
+      const existingMatch = (currentBankMap[grado] ?? []).find(
+        (item) => item.descripcion.trim().replace(/\s+/g, ' ').toLowerCase() === normDesc
+      );
+      if (existingMatch) {
+        duplicates.push({ grado, existing: existingMatch });
+      }
+    }
+    if (duplicates.length > 0) {
+      return { ok: false, duplicates };
+    }
+
+    const now = new Date().toISOString();
+    const newItemByGrade = new Map<GradoEscolar, IndicadorBase>();
+    const nextBanco: Partial<Record<GradoEscolar, IndicadorBase[]>> = {
+      ...currentBankMap,
+    };
+
+    allowedGrados.forEach((grado, idx) => {
+      const currentList = currentBankMap[grado] ?? [];
+      const newItem: IndicadorBase = {
+        id: `ind_${Date.now()}_${idx}_${Math.random().toString(36).slice(2, 6)}`,
+        area: cleanArea,
+        descripcion: cleanDesc,
+        vineta: cleanVineta,
+      };
+      newItemByGrade.set(grado, newItem);
+      nextBanco[grado] = [...currentList, newItem];
+    });
+
+    const nextBoletas = prev.boletas.map((b) => {
+      const newItem = newItemByGrade.get(b.grado);
+      if (!newItem) return b;
+      const gradeBank = nextBanco[b.grado] ?? [];
+      const nextIndicadores: IndicadorEvaluado[] = gradeBank.map((base) => {
+        const existingById = b.indicadores.find((i) => i.id === base.id);
+        const existingByText =
+          existingById ??
+          b.indicadores.find(
+            (i) =>
+              i.descripcion.trim().replace(/\s+/g, ' ').toLowerCase() ===
+              base.descripcion.trim().replace(/\s+/g, ' ').toLowerCase()
+          );
+        return {
+          id: base.id,
+          area: base.area,
+          descripcion: base.descripcion,
+          nivel: existingByText?.nivel ?? '',
+          vineta: normalizeIndicadorVineta(base.vineta),
+        };
+      });
+      return {
+        ...b,
+        indicadores: nextIndicadores,
+        updatedAt: now,
+      };
+    });
+
+    const nextState: SchoolDatabaseState = {
+      ...prev,
+      indicadoresBanco: nextBanco,
+      boletas: nextBoletas,
+    };
+    schoolStateRef.current = nextState;
+    setSchoolState(nextState);
+
+    if (supabaseReady) {
+      void enqueueBankAndGradeBoletasSave(allowedGrados);
+    }
+    return { ok: true };
+  };
+
+  const handleCreateStudent = (student: Estudiante, boleta: BoletaInforme) => {
+    if (
+      session?.role === 'teacher' &&
+      !hasSessionGradeAccess(session, student.grado)
+    ) {
+      return;
+    }
+    const prev = schoolStateRef.current;
+    const nextState: SchoolDatabaseState = {
+      ...prev,
+      estudiantes: [...prev.estudiantes, student].sort(
+        compareEstudiantesByGradoAndName
+      ),
+      boletas: [...prev.boletas, boleta],
+    };
+    schoolStateRef.current = nextState;
+    setSchoolState(nextState);
+    if (supabaseReady) {
+      void enqueueStudentAndBoletaSave(student.id);
+    }
+  };
+
+  const handleUpdateStudent = (student: Estudiante) => {
+    if (
+      session?.role === 'teacher' &&
+      !hasSessionGradeAccess(session, student.grado)
+    ) {
+      return;
+    }
+    const prev = schoolStateRef.current;
+    const nextStudents = prev.estudiantes
+      .map((e) => (e.id === student.id ? student : e))
+      .sort(compareEstudiantesByGradoAndName);
+    const nextState: SchoolDatabaseState = {
+      ...prev,
+      estudiantes: nextStudents,
+    };
+    schoolStateRef.current = nextState;
+    setSchoolState(nextState);
+    if (supabaseReady) {
+      void enqueueStudentAndBoletaSave(student.id);
+    }
+  };
+
+  const handleUpdateBoleta = (boleta: BoletaInforme) => {
+    if (
+      session?.role === 'teacher' &&
+      !hasSessionGradeAccess(session, boleta.grado)
+    ) {
+      return;
+    }
+    const stamped = { ...boleta, updatedAt: new Date().toISOString() };
+    const prev = schoolStateRef.current;
+    const nextBoletas = prev.boletas.map((b) =>
+      b.id === stamped.id ? stamped : b
+    );
+    const nextState: SchoolDatabaseState = {
+      ...prev,
+      boletas: nextBoletas,
+    };
+    schoolStateRef.current = nextState;
+    setSchoolState(nextState);
+    if (supabaseReady) {
+      void enqueueStudentAndBoletaSave(stamped.estudianteId);
+    }
+  };
+
+  const handleDeleteStudent = (studentId: string) => {
+    const prev = schoolStateRef.current;
+    const target = prev.estudiantes.find((e) => e.id === studentId);
+    if (!target) return;
+    if (
+      session?.role === 'teacher' &&
+      !hasSessionGradeAccess(session, target.grado)
+    ) {
+      return;
+    }
+
+    const nextState: SchoolDatabaseState = {
+      ...prev,
+      estudiantes: prev.estudiantes.filter((e) => e.id !== studentId),
+      boletas: prev.boletas.filter((b) => b.estudianteId !== studentId),
+    };
+    schoolStateRef.current = nextState;
+    setSchoolState(nextState);
+    if (supabaseReady) {
+      void removeEstudianteFromSupabase(supabaseConfig, studentId).then((res) => {
+        if (!res.ok) {
+          setSupabaseSyncError(
+            res.error ?? 'No se pudo eliminar el estudiante en Supabase.'
+          );
+        } else {
+          setSupabaseSyncError(null);
+        }
+      });
+    }
+  };
+
+  const totalIndicatorsBankCount = useMemo(
+    () =>
+      GRADOS_ESCOLARES.reduce(
+        (sum, g) => sum + (gradeIndicatorsBank[g]?.length ?? 0),
+        0
+      ),
+    [gradeIndicatorsBank]
+  );
+
+  const handleClearDatabase = async (options: {
+    includeMaestras: boolean;
+  }): Promise<{ ok: boolean; message: string }> => {
+    if (session?.role !== 'admin') {
+      return {
+        ok: false,
+        message: 'Solo el Administrador puede vaciar la base de datos.',
+      };
+    }
+
+    if (supabaseReady) {
+      const res = await clearDatabaseInSupabase(supabaseConfig, options);
+      if (!res.ok) {
+        return {
+          ok: false,
+          message:
+            res.error ?? 'No se pudo vaciar la base de datos en Supabase.',
+        };
+      }
+    }
+
+    const emptyBank = Object.fromEntries(
+      GRADOS_ESCOLARES.map((g) => [g, []])
+    ) as Partial<Record<GradoEscolar, IndicadorBase[]>>;
+
+    const prev = schoolStateRef.current;
+    const nextState: SchoolDatabaseState = {
+      ...prev,
+      estudiantes: [],
+      boletas: [],
+      indicadoresBanco: emptyBank,
+      instrumentosEvaluacion: [],
+      maestras: options.includeMaestras ? [] : prev.maestras,
+    };
+    schoolStateRef.current = nextState;
+    setSchoolState(nextState);
+
+    return {
+      ok: true,
+      message: 'Base de datos vaciada correctamente.',
+    };
+  };
+
+  const handleSaveInstrumentoEvaluacion = async (
+    instrumento: InstrumentoEvaluacion
+  ): Promise<{ ok: boolean; missingTable?: boolean; error?: string }> => {
+    if (session?.role !== 'admin') {
+      return {
+        ok: false,
+        error: 'Solo el Administrador puede crear o editar instrumentos.',
+      };
+    }
+
+    const prev = schoolStateRef.current;
+    const current = prev.instrumentosEvaluacion ?? [];
+    const exists = current.some((i) => i.id === instrumento.id);
+    const nextInstrumentos = exists
+      ? current.map((i) => (i.id === instrumento.id ? instrumento : i))
+      : [instrumento, ...current];
+    const nextSnapshot: SchoolDatabaseState = {
+      ...prev,
+      instrumentosEvaluacion: nextInstrumentos,
+    };
+    schoolStateRef.current = nextSnapshot;
+    setSchoolState(nextSnapshot);
+    saveLocalSchoolState(nextSnapshot);
+
+    if (supabaseReady) {
+      return pushInstrumentoEvaluacion(supabaseConfig, instrumento);
+    }
+    return { ok: true };
+  };
+
+  const handleDeleteInstrumentoEvaluacion = async (
+    id: string
+  ): Promise<{ ok: boolean; missingTable?: boolean; error?: string }> => {
+    if (session?.role !== 'admin') {
+      return {
+        ok: false,
+        error: 'Solo el Administrador puede eliminar instrumentos.',
+      };
+    }
+
+    const prev = schoolStateRef.current;
+    const nextInstrumentos = (prev.instrumentosEvaluacion ?? []).filter(
+      (i) => i.id !== id
+    );
+    const nextSnapshot: SchoolDatabaseState = {
+      ...prev,
+      instrumentosEvaluacion: nextInstrumentos,
+    };
+    schoolStateRef.current = nextSnapshot;
+    setSchoolState(nextSnapshot);
+    saveLocalSchoolState(nextSnapshot);
+
+    if (supabaseReady) {
+      return removeInstrumentoEvaluacionFromSupabase(supabaseConfig, id);
+    }
+    return { ok: true };
+  };
+
+  const handleSyncDatabaseBeforeCheck = useCallback(async (): Promise<boolean> => {
+    if (!supabaseReady) return true;
+    const res = await fetchSchoolStateFromSupabase(
+      supabaseConfig,
+      starterTemplates[0]
+    );
+    if (res.ok && res.state) {
+      const fetched = res.state;
+      setSchoolState((prev) => {
+        const next = reconcileBoletasWithIndicadoresBanco(
+          migrateLegacySchoolState(
+            {
+              ...fetched,
+              indicadoresBanco:
+                fetched.indicadoresBanco !== undefined
+                  ? fetched.indicadoresBanco
+                  : fetched.boletas.length === 0
+                    ? {}
+                    : undefined,
+              instrumentosEvaluacion:
+                fetched.instrumentosEvaluacion !== undefined
+                  ? fetched.instrumentosEvaluacion
+                  : prev.instrumentosEvaluacion ?? [],
+            },
+            starterTemplates[0]
+          )
+        );
+        schoolStateRef.current = next;
+        return next;
+      });
+      return true;
+    }
+    return false;
+  }, [supabaseReady, supabaseConfig, starterTemplates]);
+
+  const handleBatchImportPdfRosters = async (
+    payload: BatchPdfImportPayload,
+    onProgress?: (progress: BatchImportProgress) => void
+  ): Promise<BatchImportResult> => {
+    if (session?.role !== 'admin') {
+      return {
+        addedCount: 0,
+        updatedCount: 0,
+        skippedCount: 0,
+        teachersUpdated: 0,
+        dbPersisted: false,
+        dbError: 'Solo el Administrador puede importar nóminas.',
+      };
+    }
+
+    const now = new Date().toISOString();
+    let addedCount = 0;
+    let updatedCount = 0;
+    let skippedCount = 0;
+    let teachersUpdated = 0;
+
+    const nextPlantel: ConfiguracionPlantel = {
+      ...schoolState.configuracionPlantel,
+      ...(payload.updateAnioEscolar && payload.targetAnioEscolar
+        ? { anioEscolar: payload.targetAnioEscolar }
+        : {}),
+      ...(payload.updatePlantelInfo && payload.targetPlantelNombre
+        ? { nombrePlantel: payload.targetPlantelNombre }
+        : {}),
+      ...(payload.updatePlantelInfo && payload.targetPlantelCodigo
+        ? { codigoPlantel: payload.targetPlantelCodigo }
+        : {}),
+      updatedAt: now,
+    };
+
+    const nextMaestras = [...schoolState.maestras];
+    const nextEstudiantes = [...schoolState.estudiantes];
+    const nextBoletas = [...schoolState.boletas];
+    const touchedStudentsAndBoletas: Array<{ est: Estudiante; bol: BoletaInforme }> = [];
+    const touchedTeachersById = new Map<string, Maestra>();
+
+    // Índices para verificar existencia en la BD (cédula >= 5 dígitos o nombre completo normalizado)
+    const indexByCedula = new Map<string, number>();
+    const indexByName = new Map<string, number>();
+    nextEstudiantes.forEach((est, idx) => {
+      const ced = normalizeImportDigits(est.cedulaEscolar);
+      if (ced.length >= 5) {
+        indexByCedula.set(ced, idx);
+      }
+      const nameKey = normalizeImportFullNameKey(est.nombres, est.apellidos);
+      if (nameKey !== '::') {
+        indexByName.set(nameKey, idx);
+      }
+    });
+
+    const sortedRosters = [...payload.rosters].sort((a, b) => {
+      const gDiff = getGradoOrderIndex(a.grado) - getGradoOrderIndex(b.grado);
+      if (gDiff !== 0) return gDiff;
+      return a.seccion.localeCompare(b.seccion, 'es', { sensitivity: 'base' });
+    });
+
+    for (const roster of sortedRosters) {
+      const rawTeacherName = roster.docenteNombre.trim();
+      const isInicialRoster = isInicialNivel(roster.grado);
+
+      const findGradeTeacherIdx = (onlyActive: boolean): number =>
+        nextMaestras.findIndex((m) => {
+          if (onlyActive && !m.activa) return false;
+          const grados = getMaestraGrados(m);
+          return isInicialRoster
+            ? grados.some((g) => isInicialNivel(g))
+            : grados.includes(roster.grado);
+        });
+
+      const existingTeacherIdx =
+        findGradeTeacherIdx(true) !== -1
+          ? findGradeTeacherIdx(true)
+          : findGradeTeacherIdx(false);
+
+      const fallbackTeacherName = isInicialRoster
+        ? 'Docente Educación Inicial'
+        : `Docente ${roster.grado}`;
+
+      let resolvedTeacherName = rawTeacherName;
+
+      if (existingTeacherIdx !== -1) {
+        const existingTeacher = nextMaestras[existingTeacherIdx];
+        resolvedTeacherName =
+          rawTeacherName ||
+          existingTeacher.nombre.trim() ||
+          fallbackTeacherName;
+
+        const desiredGrados = isInicialRoster
+          ? [...INICIAL_NIVELES]
+          : parseGradosField(existingTeacher.grados, existingTeacher.grado);
+        if (!isInicialRoster && !desiredGrados.includes(roster.grado)) {
+          desiredGrados.push(roster.grado);
+        }
+
+        const requestedUser = roster.docenteUsuario
+          ? normalizeTeacherUsername(roster.docenteUsuario)
+          : normalizeTeacherUsername(existingTeacher.usuario);
+        const takenByOther = nextMaestras.some(
+          (m, idx) =>
+            idx !== existingTeacherIdx &&
+            normalizeTeacherUsername(m.usuario) === requestedUser
+        );
+        const activeAdminUser =
+          schoolStateRef.current.configuracionPlantel.usuarioAdmin;
+        const resolvedUser =
+          requestedUser &&
+          requestedUser.length >= 3 &&
+          !isReservedAdminUsername(requestedUser, activeAdminUser) &&
+          !takenByOther
+            ? requestedUser
+            : suggestUniqueTeacherUsername(
+                resolvedTeacherName,
+                existingTeacher.grado,
+                nextMaestras,
+                existingTeacher.id,
+                activeAdminUser
+              );
+
+        const needsUpdate =
+          existingTeacher.nombre !== resolvedTeacherName ||
+          !existingTeacher.activa ||
+          existingTeacher.usuario !== resolvedUser ||
+          (isInicialRoster &&
+            (!existingTeacher.grados || existingTeacher.grados.length < 3)) ||
+          desiredGrados.length !== (existingTeacher.grados?.length ?? 0);
+
+        if (needsUpdate) {
+          const updatedTeacher: Maestra = {
+            ...existingTeacher,
+            nombre: resolvedTeacherName,
+            usuario: resolvedUser,
+            activa: true,
+            grados: desiredGrados,
+          };
+          nextMaestras[existingTeacherIdx] = updatedTeacher;
+          if (!touchedTeachersById.has(updatedTeacher.id)) {
+            teachersUpdated += 1;
+          }
+          touchedTeachersById.set(updatedTeacher.id, updatedTeacher);
+        }
+      } else {
+        resolvedTeacherName = rawTeacherName || fallbackTeacherName;
+
+        const requestedUser = roster.docenteUsuario
+          ? normalizeTeacherUsername(roster.docenteUsuario)
+          : '';
+        const taken = nextMaestras.some(
+          (m) => normalizeTeacherUsername(m.usuario) === requestedUser
+        );
+        const activeAdminUser =
+          schoolStateRef.current.configuracionPlantel.usuarioAdmin;
+        const candidateUser =
+          requestedUser &&
+          requestedUser.length >= 3 &&
+          !isReservedAdminUsername(requestedUser, activeAdminUser) &&
+          !taken
+            ? requestedUser
+            : suggestUniqueTeacherUsername(
+                resolvedTeacherName,
+                roster.grado,
+                nextMaestras,
+                undefined,
+                activeAdminUser
+              );
+
+        const newTeacher: Maestra = {
+          id: `maestra_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          nombre: resolvedTeacherName,
+          grado: isInicialRoster ? '1er Nivel' : roster.grado,
+          grados: isInicialRoster ? [...INICIAL_NIVELES] : [roster.grado],
+          usuario: candidateUser,
+          activa: true,
+          createdAt: now,
+        };
+        nextMaestras.push(newTeacher);
+        touchedTeachersById.set(newTeacher.id, newTeacher);
+        teachersUpdated += 1;
+      }
+
+      const gradeSampleBoleta = nextBoletas.find((b) => b.grado === roster.grado);
+      const activeBank = gradeIndicatorsBank[roster.grado] ?? [];
+
+      for (const st of roster.students) {
+        if (!st.selected) continue;
+
+        const cleanCedula = st.cedula.trim();
+        const cedDigits = normalizeImportDigits(cleanCedula);
+        const normFullName = normalizeImportFullNameKey(st.nombres, st.apellidos);
+
+        const matchIdx =
+          (cedDigits.length >= 5 ? indexByCedula.get(cedDigits) : undefined) ??
+          (normFullName !== '::' ? indexByName.get(normFullName) : undefined);
+
+        if (matchIdx !== undefined) {
+          // Ya existe en la base de datos (o ya fue registrado en otro PDF de este lote)
+          if (payload.duplicateMode === 'skip') {
+            skippedCount += 1;
+            continue;
+          }
+
+          const existingEst = nextEstudiantes[matchIdx];
+          const updatedEst: Estudiante = {
+            ...existingEst,
+            grado: roster.grado,
+            tipoCedula: st.tipoCedula,
+            cedulaEscolar: cleanCedula || existingEst.cedulaEscolar,
+            seccion: roster.seccion.trim() || existingEst.seccion || 'A',
+            sexo: st.sexo || existingEst.sexo,
+            edad: st.edad ?? existingEst.edad,
+            nombres: st.nombres.trim() || existingEst.nombres,
+            apellidos: st.apellidos.trim() || existingEst.apellidos,
+            lugarNacimiento: st.lugarNacimiento.trim() || existingEst.lugarNacimiento,
+            fechaNacimiento: st.fechaNacimiento.trim() || existingEst.fechaNacimiento,
+            representante: st.representante.trim() || existingEst.representante,
+          };
+          nextEstudiantes[matchIdx] = updatedEst;
+
+          const bolIdx = nextBoletas.findIndex((b) => b.estudianteId === existingEst.id);
+          if (bolIdx !== -1) {
+            const updatedBol: BoletaInforme = {
+              ...nextBoletas[bolIdx],
+              grado: roster.grado,
+              docenteNombre: rawTeacherName || resolvedTeacherName || nextBoletas[bolIdx].docenteNombre,
+              updatedAt: now,
+            };
+            nextBoletas[bolIdx] = updatedBol;
+            touchedStudentsAndBoletas.push({ est: updatedEst, bol: updatedBol });
+          }
+          updatedCount += 1;
+        } else {
+          const uid = `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+          const newEst: Estudiante = {
+            id: `est_${uid}`,
+            grado: roster.grado,
+            tipoCedula: st.tipoCedula,
+            cedulaEscolar: cleanCedula,
+            seccion: roster.seccion.trim() || 'A',
+            sexo: st.sexo,
+            edad: st.edad,
+            nombres: st.nombres.trim(),
+            apellidos: st.apellidos.trim(),
+            lugarNacimiento: st.lugarNacimiento.trim() || 'Por definir',
+            fechaNacimiento: st.fechaNacimiento.trim(),
+            representante: st.representante.trim(),
+            createdAt: now,
+          };
+          const newBol: BoletaInforme = {
+            id: `bol_${uid}`,
+            estudianteId: newEst.id,
+            grado: roster.grado,
+            titulo:
+              gradeSampleBoleta?.titulo ??
+              (isInicialRoster
+                ? 'INFORME PEDAGÓGICO – EDUCACIÓN INICIAL'
+                : 'INFORME PEDAGÓGICO – EDUCACIÓN PRIMARIA'),
+            docenteNombre: resolvedTeacherName,
+            fechaEntrega: gradeSampleBoleta?.fechaEntrega ?? '12/12/2025',
+            proyectoAprendizaje:
+              gradeSampleBoleta?.proyectoAprendizaje ??
+              'La comunidad de amigos de Jesús: Viviendo la empatía y el buen trato.',
+            indicadores: activeBank.map((base) => ({
+              id: base.id,
+              area: base.area,
+              descripcion: base.descripcion,
+              nivel: '',
+              vineta: normalizeIndicadorVineta(base.vineta),
+            })),
+            recomendaciones: '',
+            updatedAt: now,
+          };
+          const insertedIdx = nextEstudiantes.length;
+          nextEstudiantes.push(newEst);
+          nextBoletas.push(newBol);
+          if (cedDigits.length >= 5) {
+            indexByCedula.set(cedDigits, insertedIdx);
+          }
+          if (normFullName !== '::') {
+            indexByName.set(normFullName, insertedIdx);
+          }
+          touchedStudentsAndBoletas.push({ est: newEst, bol: newBol });
+          addedCount += 1;
+        }
+      }
+    }
+
+    // Reconciliar automáticamente cualquier maestra registrada sin usuario o grado con alumnos sin cuenta docente
+    const reconciled = reconcileAndRepairMaestras(
+      nextMaestras,
+      nextBoletas,
+      nextEstudiantes
+    );
+    for (const repairedTeacher of reconciled.touchedMaestras) {
+      if (!touchedTeachersById.has(repairedTeacher.id)) {
+        teachersUpdated += 1;
+      }
+      touchedTeachersById.set(repairedTeacher.id, repairedTeacher);
+    }
+
+    const sortedMaestras = reconciled.maestras;
+    const sortedEstudiantes = [...nextEstudiantes].sort(
+      compareEstudiantesByGradoAndName
+    );
+
+    const nextSchoolState: SchoolDatabaseState = {
+      ...schoolStateRef.current,
+      configuracionPlantel: nextPlantel,
+      maestras: sortedMaestras,
+      estudiantes: sortedEstudiantes,
+      boletas: nextBoletas,
+    };
+
+    schoolStateRef.current = nextSchoolState;
+    setSchoolState(nextSchoolState);
+    saveLocalSchoolState(nextSchoolState);
+
+    const allTouchedTeachers = Array.from(touchedTeachersById.values());
+    const touchedStudentsOnly = touchedStudentsAndBoletas.map((pair) => pair.est);
+    const touchedBoletasOnly = touchedStudentsAndBoletas.map((pair) => pair.bol);
+
+    if (supabaseReady) {
+      onProgress?.({
+        phase: 'preparando',
+        label: `Conectando con la base de datos (${touchedStudentsOnly.length} alumno(s) y ${allTouchedTeachers.length} maestra(s))...`,
+        current: 0,
+        total: touchedStudentsOnly.length,
+        percent: 5,
+      });
+
+      const persistRes = await persistBatchImportToSupabase(
+        supabaseConfig,
+        {
+          plantel:
+            payload.updateAnioEscolar || payload.updatePlantelInfo
+              ? nextPlantel
+              : undefined,
+          maestras: allTouchedTeachers,
+          estudiantes: touchedStudentsOnly,
+          boletas: touchedBoletasOnly,
+        },
+        onProgress
+      );
+
+      if (!persistRes.ok) {
+        return {
+          addedCount,
+          updatedCount,
+          skippedCount,
+          teachersUpdated,
+          dbPersisted: false,
+          verifiedCount: persistRes.verifiedEstudiantesCount,
+          expectedSavedCount: touchedStudentsOnly.length,
+          dbError:
+            persistRes.error ??
+            'No se pudo confirmar el guardado completo en Supabase.',
+        };
+      }
+
+      return {
+        addedCount,
+        updatedCount,
+        skippedCount,
+        teachersUpdated,
+        dbPersisted: true,
+        verifiedCount:
+          persistRes.verifiedEstudiantesCount ?? touchedStudentsOnly.length,
+        expectedSavedCount: touchedStudentsOnly.length,
+      };
+    }
+
+    onProgress?.({
+      phase: 'verificando',
+      label: `Verificación local completada (${touchedStudentsOnly.length} registro(s) guardados).`,
+      current: touchedStudentsOnly.length,
+      total: touchedStudentsOnly.length,
+      percent: 100,
+    });
+
+    return {
+      addedCount,
+      updatedCount,
+      skippedCount,
+      teachersUpdated,
+      dbPersisted: true,
+      verifiedCount: touchedStudentsOnly.length,
+      expectedSavedCount: touchedStudentsOnly.length,
+    };
+  };
+
+  // Manejadores del editor de plantilla (solo Administrador)
+  const handleUpdateTextStyle = (patch: Partial<TextStyle>) => {
+    if (!selectedElement) return;
+    if (selectedElement.type === 'text') {
+      handleUpdateElement(selectedElement.id, {
+        textStyle: { ...selectedElement.textStyle, ...patch },
+      });
+      return;
+    }
+    if (
+      selectedElement.type === 'table' &&
+      selectedCell &&
+      selectedCell.elementId === selectedElement.id
+    ) {
+      const nextCells = selectedElement.cells.map((row, rIdx) =>
+        row.map((cell, cIdx) =>
+          rIdx === selectedCell.row && cIdx === selectedCell.col
+            ? { ...cell, textStyle: { ...cell.textStyle, ...patch } }
+            : cell
+        )
+      );
+      handleUpdateElement(selectedElement.id, { cells: nextCells });
+    }
+  };
+
+  const handleUpdateFillColor = (color: string | null) => {
+    if (!selectedElement) return;
+    if (selectedElement.type === 'text') {
+      handleUpdateElement(selectedElement.id, {
+        appearance: { ...selectedElement.appearance, fillColor: color },
+      });
+    } else if (selectedElement.type === 'rect') {
+      handleUpdateElement(selectedElement.id, { fillColor: color });
+    } else if (
+      selectedElement.type === 'table' &&
+      selectedCell &&
+      selectedCell.elementId === selectedElement.id
+    ) {
+      const nextCells = selectedElement.cells.map((row, rIdx) =>
+        row.map((cell, cIdx) =>
+          rIdx === selectedCell.row && cIdx === selectedCell.col
+            ? { ...cell, fillColor: color }
+            : cell
+        )
+      );
+      handleUpdateElement(selectedElement.id, { cells: nextCells });
+    }
+  };
+
+  const handleInsertText = () => {
+    const id = `txt_${Date.now()}`;
+    const newEl: TextElement = {
+      id,
+      type: 'text',
+      name: 'Cuadro de texto',
+      xMm: doc.page.margins.left,
+      yMm: doc.page.margins.top + (doc.elements.length % 5) * 10,
+      widthMm: 85,
+      heightMm: 16,
+      content: 'Escribe aquí o inserta un {{campo}}',
+      textStyle: makeDefaultTextStyle(),
+      appearance: {
+        fillColor: null,
+        borderColor: '#CBD5E1',
+        borderWidthMm: 0,
+        paddingMm: 1.5,
+      },
+    };
+    applyDocWithHistory((prev) => ({
+      ...prev,
+      elements: [...prev.elements, newEl],
+    }));
+    setSelectedId(id);
+    setSelectedCell(null);
+  };
+
+  const handleInsertImage = () => {
+    const id = `img_${Date.now()}`;
+    const newEl: ImageElement = {
+      id,
+      type: 'image',
+      name: 'Imagen',
+      xMm: doc.page.margins.left,
+      yMm: doc.page.margins.top,
+      widthMm: 36,
+      heightMm: 28,
+      src: '',
+      phpPathOverride: '{{logo_ruta}}',
+      imageFormat: 'AUTO',
+      preserveAspectRatio: true,
+      borderColor: '#CBD5E1',
+      borderWidthMm: 0,
+    };
+    applyDocWithHistory((prev) => ({
+      ...prev,
+      elements: [...prev.elements, newEl],
+    }));
+    setSelectedId(id);
+    setSelectedCell(null);
+  };
+
+  const handleInsertTable = () => {
+    const id = `tbl_${Date.now()}`;
+    const makeCell = (r: number, c: number, text: string, header = false): TableCell => ({
+      id: `${id}_r${r}c${c}`,
+      content: text,
+      textStyle: makeDefaultTextStyle({
+        bold: header,
+        color: header ? '#FFFFFF' : '#0F172A',
+        fontSizePt: 9.5,
+        lineHeightMm: 4.8,
+      }),
+      fillColor: header ? '#1E3A8A' : null,
+    });
+
+    const newEl: TableElement = {
+      id,
+      type: 'table',
+      name: 'Tabla',
+      xMm: doc.page.margins.left,
+      yMm: doc.page.margins.top + 30,
+      widthMm: 150,
+      heightMm: 25,
+      columnWidthsMm: [60, 45, 45],
+      rowHeightsMm: [9, 8, 8],
+      borderColor: '#CBD5E1',
+      borderWidthMm: 0.3,
+      cellPaddingMm: 2,
+      cells: [
+        [
+          makeCell(0, 0, 'Área', true),
+          makeCell(0, 1, 'Indicador', true),
+          makeCell(0, 2, 'Evaluación', true),
+        ],
+        [
+          makeCell(1, 0, '{{indicador_1_area}}'),
+          makeCell(1, 1, '{{indicador_1_desc}}'),
+          makeCell(1, 2, '{{indicador_1_nivel}}'),
+        ],
+        [
+          makeCell(2, 0, '{{indicador_2_area}}'),
+          makeCell(2, 1, '{{indicador_2_desc}}'),
+          makeCell(2, 2, '{{indicador_2_nivel}}'),
+        ],
+      ],
+    };
+    applyDocWithHistory((prev) => ({
+      ...prev,
+      elements: [...prev.elements, newEl],
+    }));
+    setSelectedId(id);
+    setSelectedCell({ elementId: id, row: 0, col: 0 });
+  };
+
+  const handleInsertLine = () => {
+    const id = `ln_${Date.now()}`;
+    const newEl: ShapeElement = {
+      id,
+      type: 'line',
+      name: 'Línea divisoria',
+      xMm: doc.page.margins.left,
+      yMm: doc.page.margins.top + 25,
+      widthMm: 140,
+      heightMm: 0.5,
+      strokeColor: '#0F172A',
+      strokeWidthMm: 0.5,
+      fillColor: null,
+    };
+    applyDocWithHistory((prev) => ({
+      ...prev,
+      elements: [...prev.elements, newEl],
+    }));
+    setSelectedId(id);
+    setSelectedCell(null);
+  };
+
+  const handleInsertRect = () => {
+    const id = `rect_${Date.now()}`;
+    const newEl: ShapeElement = {
+      id,
+      type: 'rect',
+      name: 'Recuadro',
+      xMm: doc.page.margins.left,
+      yMm: doc.page.margins.top + 15,
+      widthMm: 90,
+      heightMm: 30,
+      strokeColor: '#334155',
+      strokeWidthMm: 0.4,
+      fillColor: null,
+    };
+    applyDocWithHistory((prev) => ({
+      ...prev,
+      elements: [...prev.elements, newEl],
+    }));
+    setSelectedId(id);
+    setSelectedCell(null);
+  };
+
+  const handleInsertDynamicField = (fieldName: string) => {
+    const token = `{{${fieldName}}}`;
+
+    if (selectedElement?.type === 'text') {
+      const separator =
+        selectedElement.content.endsWith(' ') || selectedElement.content === ''
+          ? ''
+          : ' ';
+      handleUpdateElement(selectedElement.id, {
+        content: `${selectedElement.content}${separator}${token}`,
+      });
+      return;
+    }
+
+    if (
+      selectedElement?.type === 'table' &&
+      selectedCell &&
+      selectedCell.elementId === selectedElement.id
+    ) {
+      const currentCell = selectedElement.cells[selectedCell.row]?.[selectedCell.col];
+      if (currentCell) {
+        const nextCells = selectedElement.cells.map((row, rIdx) =>
+          row.map((cell, cIdx) =>
+            rIdx === selectedCell.row && cIdx === selectedCell.col
+              ? { ...cell, content: token }
+              : cell
+          )
+        );
+        handleUpdateElement(selectedElement.id, { cells: nextCells });
+        return;
+      }
+    }
+
+    const id = `fld_${Date.now()}`;
+    const newEl: TextElement = {
+      id,
+      type: 'text',
+      name: `Campo ${fieldName}`,
+      xMm: doc.page.margins.left,
+      yMm: doc.page.margins.top + (doc.elements.length % 6) * 10,
+      widthMm: 70,
+      heightMm: 10,
+      content: token,
+      textStyle: makeDefaultTextStyle(),
+      appearance: {
+        fillColor: null,
+        borderColor: '#CBD5E1',
+        borderWidthMm: 0,
+        paddingMm: 1,
+      },
+    };
+    applyDocWithHistory((prev) => ({
+      ...prev,
+      elements: [...prev.elements, newEl],
+    }));
+    setSelectedId(id);
+    setSelectedCell(null);
+  };
+
+  const handleModifyTableStructure = (
+    tableId: string,
+    action: 'addRow' | 'removeRow' | 'addCol' | 'removeCol'
+  ) => {
+    const table = doc.elements.find((el) => el.id === tableId) as TableElement | undefined;
+    if (!table) return;
+
+    if (action === 'addRow') {
+      const colCount = table.columnWidthsMm.length;
+      const newRowIndex = table.cells.length;
+      const newRow: TableCell[] = Array.from({ length: colCount }, (_, cIdx) => ({
+        id: `${table.id}_r${newRowIndex}c${cIdx}_${Date.now()}`,
+        content: '',
+        textStyle: makeDefaultTextStyle({ fontSizePt: 9.5, lineHeightMm: 4.8 }),
+        fillColor: null,
+      }));
+      const nextRowHeights = [...table.rowHeightsMm, 8];
+      handleUpdateElement(tableId, {
+        cells: [...table.cells, newRow],
+        rowHeightsMm: nextRowHeights,
+        heightMm: roundMm(nextRowHeights.reduce((a, b) => a + b, 0)),
+      });
+    } else if (action === 'removeRow' && table.cells.length > 1) {
+      const nextCells = table.cells.slice(0, -1);
+      const nextRowHeights = table.rowHeightsMm.slice(0, -1);
+      handleUpdateElement(tableId, {
+        cells: nextCells,
+        rowHeightsMm: nextRowHeights,
+        heightMm: roundMm(nextRowHeights.reduce((a, b) => a + b, 0)),
+      });
+      if (selectedCell && selectedCell.row >= nextCells.length) {
+        setSelectedCell({
+          elementId: tableId,
+          row: nextCells.length - 1,
+          col: selectedCell.col,
+        });
+      }
+    } else if (action === 'addCol') {
+      const newColIdx = table.columnWidthsMm.length;
+      const nextColWidths = [...table.columnWidthsMm, 30];
+      const nextCells = table.cells.map((row, rIdx) => [
+        ...row,
+        {
+          id: `${table.id}_r${rIdx}c${newColIdx}_${Date.now()}`,
+          content: rIdx === 0 ? `Col ${newColIdx + 1}` : '',
+          textStyle: makeDefaultTextStyle({
+            fontSizePt: 9.5,
+            lineHeightMm: 4.8,
+            bold: rIdx === 0,
+            color: rIdx === 0 ? '#FFFFFF' : '#0F172A',
+          }),
+          fillColor: rIdx === 0 ? '#1E3A8A' : null,
+        },
+      ]);
+      handleUpdateElement(tableId, {
+        cells: nextCells,
+        columnWidthsMm: nextColWidths,
+        widthMm: roundMm(nextColWidths.reduce((a, b) => a + b, 0)),
+      });
+    } else if (action === 'removeCol' && table.columnWidthsMm.length > 1) {
+      const nextColWidths = table.columnWidthsMm.slice(0, -1);
+      const nextCells = table.cells.map((row) => row.slice(0, -1));
+      handleUpdateElement(tableId, {
+        cells: nextCells,
+        columnWidthsMm: nextColWidths,
+        widthMm: roundMm(nextColWidths.reduce((a, b) => a + b, 0)),
+      });
+      if (selectedCell && selectedCell.col >= nextColWidths.length) {
+        setSelectedCell({
+          elementId: tableId,
+          row: selectedCell.row,
+          col: nextColWidths.length - 1,
+        });
+      }
+    }
+  };
+
+  const handleUpdateTableCellContent = (
+    tableId: string,
+    row: number,
+    col: number,
+    content: string
+  ) => {
+    setDoc((prev) => ({
+      ...prev,
+      elements: prev.elements.map((el) => {
+        if (el.id !== tableId || el.type !== 'table') return el;
+        return {
+          ...el,
+          cells: el.cells.map((r, rIdx) =>
+            r.map((cell, cIdx) =>
+              rIdx === row && cIdx === col ? { ...cell, content } : cell
+            )
+          ),
+        };
+      }),
+    }));
+  };
+
+  const handleUpdateTableColWidth = (tableId: string, col: number, widthMm: number) => {
+    const table = doc.elements.find((el) => el.id === tableId) as TableElement | undefined;
+    if (!table) return;
+    const nextColWidths = table.columnWidthsMm.map((w, idx) => (idx === col ? widthMm : w));
+    const nextTable: TableElement = {
+      ...table,
+      columnWidthsMm: nextColWidths,
+    };
+    handleUpdateElement(tableId, {
+      columnWidthsMm: nextColWidths,
+      widthMm: roundMm(getTableTotalWidthMm(nextTable)),
+    });
+  };
+
+  const handleUpdateTableCellWidth = (
+    tableId: string,
+    row: number,
+    col: number,
+    widthMm: number | null
+  ) => {
+    const table = doc.elements.find((el) => el.id === tableId) as TableElement | undefined;
+    if (!table) return;
+    const nextCells = table.cells.map((r, rIdx) =>
+      r.map((cell, cIdx) => {
+        if (rIdx !== row || cIdx !== col) return cell;
+        if (widthMm === null) {
+          const { widthMm: _removed, ...rest } = cell;
+          return rest;
+        }
+        return { ...cell, widthMm: roundMm(Math.max(4, widthMm)) };
+      })
+    );
+    const nextTable: TableElement = {
+      ...table,
+      cells: nextCells,
+    };
+    handleUpdateElement(tableId, {
+      cells: nextCells,
+      widthMm: roundMm(getTableTotalWidthMm(nextTable)),
+    });
+  };
+
+  const handleUpdateTableRowHeight = (tableId: string, row: number, heightMm: number) => {
+    const table = doc.elements.find((el) => el.id === tableId) as TableElement | undefined;
+    if (!table) return;
+    const nextRowHeights = table.rowHeightsMm.map((h, idx) => (idx === row ? heightMm : h));
+    handleUpdateElement(tableId, {
+      rowHeightsMm: nextRowHeights,
+      heightMm: roundMm(nextRowHeights.reduce((a, b) => a + b, 0)),
+    });
+  };
+
+  const handleRepairTables = (onlySelected = false) => {
+    applyDocWithHistory((prev) => ({
+      ...prev,
+      elements: prev.elements.map((el) => {
+        if (el.type !== 'table') return el;
+        if (onlySelected && selectedElement?.type === 'table' && el.id !== selectedElement.id) {
+          return el;
+        }
+        return {
+          ...el,
+          ...repairDisorderedTable(el as TableElement, prev.page),
+        } as TableElement;
+      }),
+    }));
+  };
+
+  const handleDuplicateElement = (id: string) => {
+    const el = doc.elements.find((item) => item.id === id);
+    if (!el) return;
+    const copy = JSON.parse(JSON.stringify(el)) as CanvasElement;
+    copy.id = `${el.type}_${Date.now()}`;
+    copy.name = `${el.name} (copia)`;
+    copy.xMm = roundMm(el.xMm + 5);
+    copy.yMm = roundMm(el.yMm + 5);
+    applyDocWithHistory((prev) => ({
+      ...prev,
+      elements: [...prev.elements, copy],
+    }));
+    setSelectedId(copy.id);
+    setSelectedCell(null);
+  };
+
+  const handleMoveLayer = (id: string, direction: 'up' | 'down') => {
+    const idx = doc.elements.findIndex((el) => el.id === id);
+    if (idx < 0) return;
+    const targetIdx = direction === 'up' ? idx + 1 : idx - 1;
+    if (targetIdx < 0 || targetIdx >= doc.elements.length) return;
+    const next = [...doc.elements];
+    const [moved] = next.splice(idx, 1);
+    next.splice(targetIdx, 0, moved);
+    applyDocWithHistory((prev) => ({ ...prev, elements: next }));
+  };
+
+  const handleChangePaperPreset = (preset: PaperPreset) => {
+    const def = PAPER_PRESETS[preset];
+    applyDocWithHistory((prev) => ({
+      ...prev,
+      page: {
+        ...prev.page,
+        preset,
+        customWidthMm: preset === 'personalizado' ? prev.page.customWidthMm : def.widthMm,
+        customHeightMm: preset === 'personalizado' ? prev.page.customHeightMm : def.heightMm,
+      },
+    }));
+  };
+
+  const handleChangeOrientation = (orientation: Orientation) => {
+    applyDocWithHistory((prev) => ({
+      ...prev,
+      page: { ...prev.page, orientation },
+    }));
+  };
+
+  const handleUpdatePage = (patch: Partial<PageConfig>) => {
+    applyDocWithHistory((prev) => ({
+      ...prev,
+      page: { ...prev.page, ...patch },
+    }));
+  };
+
+  const handleSaveTemplateLocalAndRemote = async () => {
+    const isStarterId = starterTemplates.some((s) => s.id === doc.id);
+    const toSave: TemplateDocument = isStarterId
+      ? { ...doc, id: `tpl_${Date.now()}` }
+      : doc;
+    if (isStarterId) {
+      setDoc(toSave);
+    }
+    saveLocalSchoolState({ ...schoolState, plantillaActiva: toSave });
+    saveActiveDocument(toSave);
+    const nextList = upsertSavedTemplate(toSave);
+    setSavedTemplates(nextList);
+    if (supabaseReady) {
+      const res = await pushActiveTemplateToSupabase(supabaseConfig, toSave);
+      if (!res.ok) {
+        setTemplateSaveError(res.error ?? 'No se pudo guardar en Supabase.');
+        return;
+      }
+      lastRemoteTemplateJsonRef.current = JSON.stringify(toSave);
+      setTemplateSaveError(null);
+    }
+    setJustSaved(true);
+    setTimeout(() => setJustSaved(false), 1800);
+  };
+
+  const handleSaveCurrentAsCopy = () => {
+    const copy: TemplateDocument = {
+      ...cloneDoc(doc),
+      id: `tpl_${Date.now()}`,
+      name: `${doc.name} (Copia)`,
+    };
+    const nextList = upsertSavedTemplate(copy);
+    setSavedTemplates(nextList);
+    setDoc(copy);
+  };
+
+  const handleLoadTemplate = (tpl: TemplateDocument) => {
+    const fresh = cloneDoc(tpl);
+    setDoc(fresh);
+    lastCommittedRef.current = fresh;
+    setHistoryPast([]);
+    setHistoryFuture([]);
+    setSelectedId(fresh.elements[0]?.id ?? null);
+    setSelectedCell(null);
+    if (supabaseReady) {
+      void pushActiveTemplateToSupabase(supabaseConfig, fresh).then((res) => {
+        if (res.ok) {
+          lastRemoteTemplateJsonRef.current = JSON.stringify(fresh);
+          setTemplateSaveError(null);
+        } else if (res.error) {
+          setTemplateSaveError(res.error);
+        }
+      });
+    }
+  };
+
+  const handleCreateBlank = () => {
+    const blank = createBlankTemplate('Nueva Plantilla');
+    setDoc(blank);
+    lastCommittedRef.current = blank;
+    setHistoryPast([]);
+    setHistoryFuture([]);
+    setSelectedId(null);
+    setSelectedCell(null);
+  };
+
+  const handleImportJsonFile = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      try {
+        if (typeof reader.result === 'string') {
+          const parsed = JSON.parse(reader.result) as TemplateDocument;
+          if (parsed && parsed.page && Array.isArray(parsed.elements)) {
+            handleLoadTemplate({
+              ...parsed,
+              id: parsed.id || `tpl_${Date.now()}`,
+            });
+          }
+        }
+      } catch {
+        // Ignore malformed JSON gracefully
+      }
+    };
+    reader.readAsText(file);
+    e.target.value = '';
+  };
+
+  const handleVerifyAndLogin = async (
+    rawUsuario: string
+  ): Promise<{ ok: boolean; error?: string }> => {
+    const clean = rawUsuario.trim().toLowerCase();
+    const normInput = normalizeTeacherUsername(rawUsuario);
+
+    if (!clean) {
+      return {
+        ok: false,
+        error: 'Ingresa tu usuario asignado para iniciar sesión.',
+      };
+    }
+
+    const resetSessionWorkspace = (newSession: UserSession) => {
+      setSession(newSession);
+      setGlobalSearchQuery('');
+      setMobileSidebarOpen(false);
+      const redirectParam = new URLSearchParams(location.search).get('redirect');
+      navigate(sanitizePostLoginRedirect(redirectParam, newSession), {
+        replace: true,
+      });
+    };
+
+    let configuredAdminUser =
+      normalizeAdminUsername(
+        schoolStateRef.current.configuracionPlantel.usuarioAdmin ?? ''
+      ) || DEFAULT_ADMIN_USERNAME;
+
+    if (supabaseReady) {
+      const remoteAdminRes = await fetchAdminUsuarioFromSupabase(supabaseConfig);
+      if (remoteAdminRes.ok && remoteAdminRes.rowExists) {
+        configuredAdminUser = remoteAdminRes.usuarioAdmin;
+      }
+    }
+
+    const matchesAdmin =
+      configuredAdminUser === DEFAULT_ADMIN_USERNAME
+        ? normInput === DEFAULT_ADMIN_USERNAME || RESERVED_ADMIN_USERNAMES.has(clean)
+        : normInput === configuredAdminUser || clean === configuredAdminUser;
+
+    if (matchesAdmin) {
+      let resolvedSessionAdminUser = configuredAdminUser;
+      if (supabaseReady) {
+        const res = await fetchSchoolStateFromSupabase(
+          supabaseConfig,
+          starterTemplates[0]
+        );
+        if (res.ok && res.state) {
+          const fetched = res.state;
+          resolvedSessionAdminUser =
+            normalizeAdminUsername(
+              fetched.configuracionPlantel.usuarioAdmin ?? ''
+            ) || configuredAdminUser;
+          setSchoolState((prev) => {
+            const next = reconcileBoletasWithIndicadoresBanco(
+              migrateLegacySchoolState(
+                {
+                  ...fetched,
+                  indicadoresBanco:
+                    fetched.indicadoresBanco !== undefined
+                      ? fetched.indicadoresBanco
+                      : fetched.boletas.length === 0
+                        ? {}
+                        : undefined,
+                  instrumentosEvaluacion:
+                    fetched.instrumentosEvaluacion !== undefined
+                      ? fetched.instrumentosEvaluacion
+                      : prev.instrumentosEvaluacion ?? [],
+                },
+                starterTemplates[0]
+              )
+            );
+            schoolStateRef.current = next;
+            return next;
+          });
+        }
+      }
+      resetSessionWorkspace({
+        role: 'admin',
+        displayName: 'Administrador del Plantel',
+        usuario: resolvedSessionAdminUser,
+        grado: null,
+      });
+      return { ok: true };
+    }
+
+    const matchTeacher = (list: Maestra[]): Maestra | undefined =>
+      list.find((m) => {
+        const mRaw = m.usuario.trim().toLowerCase();
+        const mNorm = normalizeTeacherUsername(m.usuario);
+        return mRaw === clean || (Boolean(normInput) && mNorm === normInput);
+      });
+
+    let candidateList = schoolState.maestras;
+    let found = matchTeacher(candidateList);
+
+    if (supabaseReady && (!found || !found.activa)) {
+      const remoteRes = await fetchMaestrasFromSupabase(supabaseConfig);
+      if (remoteRes.ok && remoteRes.maestras && remoteRes.maestras.length > 0) {
+        const normalizedRemote = normalizeExistingMaestrasSafe(remoteRes.maestras);
+        candidateList = normalizedRemote;
+        found = matchTeacher(candidateList);
+        setSchoolState((prev) => ({ ...prev, maestras: normalizedRemote }));
+      }
+    }
+
+    if (!found) {
+      return {
+        ok: false,
+        error:
+          'Usuario no reconocido. Verifica tu usuario asignado con el Administrador del plantel.',
+      };
+    }
+
+    if (!found.activa) {
+      return {
+        ok: false,
+        error:
+          'Tu cuenta docente está inactiva en este momento. Contacta al Administrador del plantel.',
+      };
+    }
+
+    if (supabaseReady) {
+      const res = await fetchSchoolStateFromSupabase(
+        supabaseConfig,
+        starterTemplates[0]
+      );
+      if (res.ok && res.state) {
+        const fetched = res.state;
+        setSchoolState((prev) => {
+          const next = reconcileBoletasWithIndicadoresBanco(
+            migrateLegacySchoolState(
+              {
+                ...fetched,
+                indicadoresBanco:
+                  fetched.indicadoresBanco !== undefined
+                    ? fetched.indicadoresBanco
+                    : fetched.boletas.length === 0
+                      ? {}
+                      : undefined,
+                instrumentosEvaluacion:
+                  fetched.instrumentosEvaluacion !== undefined
+                    ? fetched.instrumentosEvaluacion
+                    : prev.instrumentosEvaluacion ?? [],
+              },
+              starterTemplates[0]
+            )
+          );
+          schoolStateRef.current = next;
+          return next;
+        });
+      }
+    }
+
+    resetSessionWorkspace({
+      role: 'teacher',
+      displayName: found.nombre,
+      usuario: found.usuario,
+      grado: found.grado,
+      grados: getMaestraGrados(found),
+      maestraId: found.id,
+    });
+    return { ok: true };
+  };
+
+  // Pantalla de inicio de sesión
+  if (!session) {
+    return <AuthGate onVerifyAndLogin={handleVerifyAndLogin} />;
+  }
+
+  const visibleStudentsCount =
+    session.role === 'admin'
+      ? schoolState.estudiantes.length
+      : schoolState.estudiantes.filter((e) =>
+          hasSessionGradeAccess(session, e.grado)
+        ).length;
+
+  const handleOpenBoletaHeaderPanel = () => {
+    if (showBoletaHeaderEditor) {
+      navigate(APP_ROUTES.boletas);
+    } else {
+      navigate(APP_ROUTES.boletasEncabezado);
+    }
+  };
+
+  const handleOpenTeacherProfilePanel = () => {
+    if (session.role !== 'teacher') return;
+    if (showTeacherProfileEditor) {
+      navigate(APP_ROUTES.boletas);
+    } else {
+      navigate(APP_ROUTES.boletasMiPerfil);
+    }
+  };
+
+  const handleLogout = () => {
+    setSession(null);
+    setGlobalSearchQuery('');
+    setMobileSidebarOpen(false);
+    navigate(APP_ROUTES.login, { replace: true });
+  };
+
+  const navigateToSection = (sec: WorkspaceSection) => {
+    if (
+      session.role === 'teacher' &&
+      (sec === 'plantel_maestras' ||
+        sec === 'importar_pdfs' ||
+        sec === 'instrumentos_beta')
+    ) {
+      navigate(APP_ROUTES.boletas);
+      return;
+    }
+    navigate(getRouteForWorkspace('boletas', sec));
+  };
+
+  const isNotFoundRoute = parsedRoute.kind === 'not_found';
+
+  return (
+    <div className="h-[100dvh] w-full flex flex-col overflow-hidden bg-slate-100">
+      <input
+        ref={jsonInputRef}
+        type="file"
+        accept=".json,application/json"
+        onChange={handleImportJsonFile}
+        className="hidden"
+      />
+
+      <HeaderBar
+        session={session}
+        estudiantes={schoolState.estudiantes}
+        boletas={schoolState.boletas}
+        globalSearchQuery={globalSearchQuery}
+        onChangeGlobalSearchQuery={setGlobalSearchQuery}
+        onSelectStudentFromGlobalSearch={(student) => {
+          navigate(getStudentBoletaRoute(student.id));
+        }}
+        activeTab={effectiveTab}
+        schoolSection={schoolSection}
+        desktopSidebarOpen={desktopSidebarOpen}
+        onToggleDesktopSidebar={() => setDesktopSidebarOpen((v) => !v)}
+        onOpenMobileSidebar={() => setMobileSidebarOpen(true)}
+        onLogout={handleLogout}
+      />
+
+      <div className="flex-1 flex min-h-0 overflow-hidden">
+        <AppSidebar
+          session={session}
+          plantel={schoolState.configuracionPlantel}
+          studentsCount={visibleStudentsCount}
+          activeTab={effectiveTab}
+          schoolSection={schoolSection}
+          showBoletaHeaderEditor={showBoletaHeaderEditor}
+          showTeacherProfileEditor={showTeacherProfileEditor}
+          desktopOpen={desktopSidebarOpen}
+          mobileOpen={mobileSidebarOpen}
+          onToggleDesktopOpen={() => setDesktopSidebarOpen((v) => !v)}
+          onCloseMobile={() => setMobileSidebarOpen(false)}
+          onChangeTab={(tab) => {
+            if (session.role === 'admin') {
+              navigate(getRouteForWorkspace(tab, 'boletas'));
+            }
+          }}
+          onSelectSchoolSection={navigateToSection}
+          onOpenBoletaHeaderPanel={handleOpenBoletaHeaderPanel}
+          onOpenTeacherProfilePanel={handleOpenTeacherProfilePanel}
+          onLogout={handleLogout}
+        />
+
+        <main className="flex-1 min-w-0 flex flex-col min-h-0 overflow-hidden">
+          {isNotFoundRoute ? (
+            <div className="flex-1 flex items-center justify-center p-6">
+              <div className="max-w-md w-full bg-white border border-slate-200 rounded-xl p-6 text-center space-y-4 shadow-xs">
+                <div className="text-xs font-bold uppercase tracking-wider text-blue-700">
+                  Error 404
+                </div>
+                <h1 className="text-lg font-bold text-slate-900">
+                  Ruta no encontrada
+                </h1>
+                <p className="text-xs text-slate-600 leading-relaxed">
+                  La dirección <span className="font-mono-code font-semibold text-slate-800">{location.pathname}</span> no corresponde a ninguna vista de Boletazo.
+                </p>
+                <div className="pt-1">
+                  <button
+                    type="button"
+                    onClick={() => navigate(APP_ROUTES.boletas, { replace: true })}
+                    className="px-4 py-2 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-lg transition-colors cursor-pointer"
+                  >
+                    Volver a Estudiantes y Boletas
+                  </button>
+                </div>
+              </div>
+            </div>
+          ) : effectiveTab === 'boletas' && (
+            <SchoolBoletasView
+          session={session}
+          plantel={schoolState.configuracionPlantel}
+          maestras={schoolState.maestras}
+          estudiantes={schoolState.estudiantes}
+          boletas={schoolState.boletas}
+          gradeIndicatorsBank={gradeIndicatorsBank}
+          activeTemplate={doc}
+          activeSection={
+            session.role === 'teacher' &&
+            (schoolSection === 'plantel_maestras' ||
+              schoolSection === 'importar_pdfs' ||
+              schoolSection === 'instrumentos_beta')
+              ? 'boletas'
+              : schoolSection
+          }
+          onChangeSection={navigateToSection}
+          showBoletaHeaderEditor={showBoletaHeaderEditor}
+          onToggleBoletaHeaderEditor={handleOpenBoletaHeaderPanel}
+          onCloseBoletaHeaderEditor={() => navigate(APP_ROUTES.boletas)}
+          showTeacherProfileEditor={showTeacherProfileEditor}
+          onToggleTeacherProfileEditor={handleOpenTeacherProfilePanel}
+          onCloseTeacherProfileEditor={() => navigate(APP_ROUTES.boletas)}
+          onUpdatePlantel={handleUpdatePlantel}
+          onSaveAdminUsername={
+            session.role === 'admin' ? handleSaveAdminUsername : undefined
+          }
+          onVerifyAdminInDb={
+            session.role === 'admin' ? handleVerifyAdminInDb : undefined
+          }
+          onSaveMaestra={handleSaveMaestra}
+          onDeleteMaestra={handleDeleteMaestra}
+          onVerifyAndRepairTeachersInDb={
+            session.role === 'admin' ? handleVerifyAndRepairTeachersInDb : undefined
+          }
+          onUpdateOwnTeacherProfile={handleUpdateOwnTeacherProfile}
+          onUpdateGradeBoletaDefaults={handleUpdateGradeBoletaDefaults}
+          onUpdateGradeFechaEntrega={handleUpdateGradeFechaEntrega}
+          onSaveGradeIndicatorsBank={handleSaveGradeIndicatorsBank}
+          onAddIndicatorToGrades={handleAddIndicatorToGrades}
+          onCreateStudent={handleCreateStudent}
+          onUpdateStudent={handleUpdateStudent}
+          onUpdateBoleta={handleUpdateBoleta}
+          onDeleteStudent={handleDeleteStudent}
+          globalSearchQuery={globalSearchQuery}
+          onChangeGlobalSearchQuery={setGlobalSearchQuery}
+          selectedStudentId={selectedStudentId}
+          onSelectStudentId={(id) => {
+            if (id) {
+              navigate(getStudentBoletaRoute(id));
+            } else {
+              navigate(APP_ROUTES.boletas);
+            }
+          }}
+          routeGradeFilter={routeGradeFilter}
+          onRouteChangeGradeFilter={(grado) => {
+            navigate(getGradeBoletasRoute(grado));
+          }}
+          routeBankGrade={routeBankGrade}
+          onRouteChangeBankGrade={(grado) => {
+            navigate(getIndicadoresRoute(grado));
+          }}
+          onOpenTemplateEditor={
+            session.role === 'admin' ? () => navigate(APP_ROUTES.plantilla) : undefined
+          }
+          onRepairBoletaTable={
+            session.role === 'admin' ? () => handleRepairTables(false) : undefined
+          }
+          supabaseReady={supabaseReady}
+          supabaseSyncError={supabaseSyncError}
+          onDismissSupabaseSyncError={() => setSupabaseSyncError(null)}
+          onSyncDatabaseBeforeCheck={
+            session.role === 'admin' ? handleSyncDatabaseBeforeCheck : undefined
+          }
+          onBatchImportPdfRosters={
+            session.role === 'admin' ? handleBatchImportPdfRosters : undefined
+          }
+          onRetrySyncAllToSupabase={
+            supabaseReady
+              ? async () => {
+                  const res = await syncAllStateToSupabase(supabaseConfig, {
+                    ...schoolStateRef.current,
+                    indicadoresBanco: buildGradeIndicatorsMap(
+                      schoolStateRef.current
+                    ),
+                  });
+                  if (res.ok) {
+                    setSupabaseSyncError(null);
+                  } else {
+                    setSupabaseSyncError(res.message);
+                  }
+                  return res;
+                }
+              : undefined
+          }
+          onOpenClearDatabaseModal={
+            session.role === 'admin' ? () => setClearDbModalOpen(true) : undefined
+          }
+          instrumentosEvaluacion={schoolState.instrumentosEvaluacion ?? []}
+          onSaveInstrumentoEvaluacion={
+            session.role === 'admin' ? handleSaveInstrumentoEvaluacion : undefined
+          }
+          onDeleteInstrumentoEvaluacion={
+            session.role === 'admin' ? handleDeleteInstrumentoEvaluacion : undefined
+          }
+        />
+      )}
+
+      {!isNotFoundRoute && effectiveTab === 'editor' && session.role === 'admin' && (
+        <>
+          {(() => {
+            const pageDims = getPageDimensionsMm(doc.page);
+            const docTables = doc.elements.filter(
+              (el): el is TableElement => el.type === 'table'
+            );
+            const hasTableInDoc = docTables.length > 0;
+            const hasDisorderedTable = docTables.some((t) =>
+              isTableDisordered(t, doc.page)
+            );
+            return (
+              <FormatToolbar
+                templateName={doc.name}
+                onChangeTemplateName={(name) => setDoc((prev) => ({ ...prev, name }))}
+                paperPreset={doc.page.preset}
+                orientation={doc.page.orientation}
+                pageMargins={doc.page.margins}
+                pageWidthMm={pageDims.widthMm}
+                pageHeightMm={pageDims.heightMm}
+                onChangePaperPreset={handleChangePaperPreset}
+                onChangeOrientation={handleChangeOrientation}
+                onUpdateMargins={(margins) => handleUpdatePage({ margins })}
+                zoom={zoom}
+                onChangeZoom={setZoom}
+                showGrid={showGrid}
+                onToggleGrid={() => setShowGrid((v) => !v)}
+                previewWithData={previewWithData}
+                onTogglePreviewWithData={() => setPreviewWithData((v) => !v)}
+                canUndo={historyPast.length > 0}
+                canRedo={historyFuture.length > 0}
+                onUndo={handleUndo}
+                onRedo={handleRedo}
+                onInsertText={handleInsertText}
+                onInsertImage={handleInsertImage}
+                onInsertTable={handleInsertTable}
+                onInsertLine={handleInsertLine}
+                onInsertRect={handleInsertRect}
+                onInsertDynamicField={handleInsertDynamicField}
+                activeTextStyle={activeTextStyle}
+                activeFillColor={activeFillColor}
+                hasTextSelection={hasTextSelection}
+                onUpdateTextStyle={handleUpdateTextStyle}
+                onUpdateFillColor={handleUpdateFillColor}
+                onOpenTemplates={() => setTemplatesModalOpen(true)}
+                onSaveTemplate={handleSaveTemplateLocalAndRemote}
+                onImportJson={() => jsonInputRef.current?.click()}
+                onExportJson={() => exportTemplateAsJsonFile(doc)}
+                onOpenPhpExport={() => setPhpModalOpen(true)}
+                justSaved={justSaved}
+                templateSaveError={templateSaveError}
+                hasTableInDoc={hasTableInDoc}
+                hasDisorderedTable={hasDisorderedTable}
+                onRepairTables={() => handleRepairTables(true)}
+              />
+            );
+          })()}
+
+          {/* Selector móvil entre Lienzo y Panel de Propiedades (< lg) */}
+          <div className="lg:hidden bg-white border-b border-slate-200 px-3 py-1.5 shrink-0">
+            <div className="grid grid-cols-2 gap-1 p-0.5 bg-slate-100 rounded-lg">
+              <button
+                type="button"
+                onClick={() => setMobileEditorPane('lienzo')}
+                className={`px-2 py-1.5 text-xs font-semibold rounded-md transition-colors cursor-pointer ${
+                  mobileEditorPane === 'lienzo'
+                    ? 'bg-white text-slate-900 shadow-xs'
+                    : 'text-slate-600'
+                }`}
+              >
+                Hoja / Lienzo
+              </button>
+              <button
+                type="button"
+                onClick={() => setMobileEditorPane('inspector')}
+                className={`px-2 py-1.5 text-xs font-semibold rounded-md transition-colors cursor-pointer ${
+                  mobileEditorPane === 'inspector'
+                    ? 'bg-white text-slate-900 shadow-xs'
+                    : 'text-slate-600'
+                }`}
+              >
+                Propiedades y Campos
+              </button>
+            </div>
+          </div>
+
+          <div className="flex-1 flex min-h-0 overflow-hidden">
+            <div
+              className={`flex-1 min-w-0 min-h-0 ${
+                mobileEditorPane === 'lienzo' ? 'flex' : 'hidden lg:flex'
+              }`}
+            >
+              <CanvasWorkspace
+                page={doc.page}
+                elements={doc.elements}
+                sampleData={editorSampleData}
+                zoom={zoom}
+                showGrid={showGrid}
+                previewWithData={previewWithData}
+                selectedId={selectedId}
+                selectedCell={selectedCell}
+                onSelectElement={setSelectedId}
+                onSelectCell={setSelectedCell}
+                onUpdateElement={handleUpdateElement}
+                onUpdateTextContent={(id, content) =>
+                  setDoc((prev) => ({
+                    ...prev,
+                    elements: prev.elements.map((el) =>
+                      el.id === id && el.type === 'text' ? { ...el, content } : el
+                    ),
+                  }))
+                }
+                onUpdateCellContent={handleUpdateTableCellContent}
+                onCommitHistorySnapshot={commitHistorySnapshot}
+              />
+            </div>
+
+            <InspectorSidebar
+              className={
+                mobileEditorPane === 'inspector' ? 'flex' : 'hidden lg:flex'
+              }
+              page={doc.page}
+              elements={doc.elements}
+              selectedElement={selectedElement}
+              selectedCell={selectedCell}
+              sampleData={editorSampleData}
+              onSelectElement={(id) => {
+                setSelectedId(id);
+                setSelectedCell(null);
+              }}
+              onUpdateElement={handleUpdateElement}
+              onDuplicateElement={handleDuplicateElement}
+              onDeleteElement={handleDeleteElement}
+              onMoveLayer={handleMoveLayer}
+              onUpdatePage={handleUpdatePage}
+              onUpdateSampleData={(key, value) =>
+                setDoc((prev) => ({
+                  ...prev,
+                  sampleData: { ...prev.sampleData, [key]: value },
+                }))
+              }
+              onInsertDynamicField={handleInsertDynamicField}
+              onModifyTableStructure={handleModifyTableStructure}
+              onUpdateTableCellContent={handleUpdateTableCellContent}
+              onUpdateTableCellWidth={handleUpdateTableCellWidth}
+              onUpdateTableColWidth={handleUpdateTableColWidth}
+              onUpdateTableRowHeight={handleUpdateTableRowHeight}
+            />
+          </div>
+        </>
+      )}
+
+      {!isNotFoundRoute && effectiveTab === 'supabase' && session.role === 'admin' && (
+        <SupabaseConfigView
+          config={supabaseConfig}
+          isConfigured={supabaseReady}
+          dbStats={{
+            estudiantes: schoolState.estudiantes.length,
+            boletas: schoolState.boletas.length,
+            indicators: totalIndicatorsBankCount,
+            maestras: schoolState.maestras.length,
+          }}
+          onUpdateConfig={(next) => {
+            saveStoredSupabaseConfig(next);
+            setSupabaseConfig(next);
+          }}
+          onTestConnection={() => testSupabaseConnection(supabaseConfig)}
+          onPushSeedOrCurrentToSupabase={() =>
+            syncAllStateToSupabase(supabaseConfig, {
+              ...schoolState,
+              indicadoresBanco: gradeIndicatorsBank,
+            })
+          }
+          onPullFromSupabase={async () => {
+            const res = await fetchSchoolStateFromSupabase(
+              supabaseConfig,
+              starterTemplates[0]
+            );
+            if (res.ok && res.state) {
+              const fetched = res.state;
+              const migrated = migrateLegacySchoolState(
+                {
+                  ...fetched,
+                  instrumentosEvaluacion:
+                    fetched.instrumentosEvaluacion !== undefined
+                      ? fetched.instrumentosEvaluacion
+                      : schoolState.instrumentosEvaluacion ?? [],
+                },
+                starterTemplates[0]
+              );
+              const fetchedJson = JSON.stringify(fetched.plantillaActiva);
+              const migratedJson = JSON.stringify(migrated.plantillaActiva);
+              lastRemoteTemplateJsonRef.current =
+                fetchedJson === migratedJson ? migratedJson : null;
+              hasLoadedRemoteRef.current = true;
+              setSchoolState((prev) => {
+                const next = reconcileBoletasWithIndicadoresBanco({
+                  ...migrated,
+                  indicadoresBanco:
+                    fetched.indicadoresBanco !== undefined
+                      ? fetched.indicadoresBanco
+                      : fetched.boletas.length === 0
+                        ? {}
+                        : undefined,
+                  instrumentosEvaluacion:
+                    fetched.instrumentosEvaluacion !== undefined
+                      ? fetched.instrumentosEvaluacion
+                      : prev.instrumentosEvaluacion ?? [],
+                });
+                schoolStateRef.current = next;
+                return next;
+              });
+              return {
+                ok: true,
+                message: `Cargados ${migrated.estudiantes.length} estudiantes y ${migrated.maestras.length} maestras desde Supabase.`,
+              };
+            }
+            return {
+              ok: false,
+              message: res.error ?? 'No se pudieron obtener datos de Supabase.',
+            };
+          }}
+          onResetLocalDemoData={() => setSchoolState(createSeedSchoolState())}
+          onOpenClearDatabaseModal={() => setClearDbModalOpen(true)}
+        />
+      )}
+        </main>
+      </div>
+
+      <DeveloperFooter variant="bar" />
+
+      {session.role === 'admin' && (
+        <>
+          <TemplatesModal
+            isOpen={templatesModalOpen}
+            onClose={() => setTemplatesModalOpen(false)}
+            starterTemplates={starterTemplates}
+            savedTemplates={savedTemplates}
+            activeTemplateId={doc.id}
+            onSelectTemplate={handleLoadTemplate}
+            onCreateBlank={handleCreateBlank}
+            onSaveCurrentAsCopy={handleSaveCurrentAsCopy}
+            onDeleteSaved={(id) => setSavedTemplates(deleteSavedTemplate(id))}
+          />
+
+          <PhpExportModal
+            isOpen={phpModalOpen}
+            onClose={() => setPhpModalOpen(false)}
+            document={doc}
+          />
+
+          <ClearDatabaseModal
+            isOpen={clearDbModalOpen}
+            estudiantesCount={schoolState.estudiantes.length}
+            boletasCount={schoolState.boletas.length}
+            indicatorsCount={totalIndicatorsBankCount}
+            maestrasCount={schoolState.maestras.length}
+            supabaseReady={supabaseReady}
+            onClose={() => setClearDbModalOpen(false)}
+            onConfirmClear={handleClearDatabase}
+          />
+        </>
+      )}
+    </div>
+  );
+}

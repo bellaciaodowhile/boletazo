@@ -1,0 +1,4771 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  AlertTriangle,
+  ArrowDown,
+  ArrowUp,
+  Calendar,
+  Check,
+  CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
+  Copy,
+  Download,
+  Eye,
+  EyeOff,
+  FileText,
+  FileUp,
+  GripVertical,
+  ListChecks,
+  Loader2,
+  Maximize2,
+  Plus,
+  Printer,
+  RefreshCw,
+  Save,
+  Share2,
+  ShieldAlert,
+  Trash2,
+  UserCog,
+  UserPlus,
+  Users,
+  Wrench,
+  X,
+} from 'lucide-react';
+import {
+  BoletaInforme,
+  ConfiguracionPlantel,
+  Estudiante,
+  GRADOS_ESCOLARES,
+  GradoEscolar,
+  INICIAL_NIVELES,
+  IndicadorBase,
+  IndicadorEvaluado,
+  IndicadorNivel,
+  IndicadorVineta,
+  InstrumentoEvaluacion,
+  Maestra,
+  NIVELES_INDICADOR,
+  TipoCedula,
+  UserSession,
+  WorkspaceSection,
+  compareEstudiantesByGradoAndName,
+  getMaestraGrados,
+  getSessionGrados,
+  hasSessionGradeAccess,
+  isInicialNivel,
+  matchesStudentGlobalSearch,
+  normalizeIndicadorVineta,
+} from '../types/school';
+import { TemplateDocument } from '../types/template';
+import {
+  buildBoletaPdfFilename,
+  downloadBatchBoletasCombinedPdf,
+  downloadBatchBoletasZip,
+  downloadBoletaPdf,
+  getBoletaPdfBlob,
+} from '../utils/clientPdfRenderer';
+import { AdminInstrumentosBetaView } from './AdminInstrumentosBetaView';
+import {
+  AdminPdfImportView,
+  BatchImportProgress,
+  BatchImportResult,
+  BatchPdfImportPayload,
+} from './AdminPdfImportView';
+import { AutoGrowTextarea, stripTextareaLineBreaks } from './AutoGrowTextarea';
+import { BoletaPreviewSheet } from './BoletaPreviewSheet';
+import {
+  IndicadorVinetaIcon,
+  IndicadorVinetaSelector,
+} from './IndicadorVinetaIcon';
+import { SUPABASE_MIGRATION_ADMIN_USER_SQL } from '../data/supabaseSchemaSql';
+import {
+  DEFAULT_ADMIN_USERNAME,
+  auditTeacherAccounts,
+  normalizeAdminUsername,
+  normalizeTeacherUsername,
+  suggestUniqueTeacherUsername,
+  validateTeacherUsername,
+} from '../utils/teacherAccounts';
+
+interface SchoolBoletasViewProps {
+  session: UserSession;
+  plantel: ConfiguracionPlantel;
+  maestras: Maestra[];
+  estudiantes: Estudiante[];
+  boletas: BoletaInforme[];
+  gradeIndicatorsBank: Record<GradoEscolar, IndicadorBase[]>;
+  activeTemplate: TemplateDocument;
+  activeSection: WorkspaceSection;
+  onChangeSection: (section: WorkspaceSection) => void;
+  showBoletaHeaderEditor: boolean;
+  onToggleBoletaHeaderEditor: () => void;
+  onCloseBoletaHeaderEditor: () => void;
+  showTeacherProfileEditor: boolean;
+  onToggleTeacherProfileEditor: () => void;
+  onCloseTeacherProfileEditor: () => void;
+  onUpdatePlantel: (patch: Partial<ConfiguracionPlantel>) => void;
+  onSaveAdminUsername?: (rawUsuario: string) => Promise<{
+    ok: boolean;
+    savedUsuario?: string;
+    verifiedInDb: boolean;
+    missingColumn?: boolean;
+    error?: string;
+  }>;
+  onVerifyAdminInDb?: () => Promise<{
+    ok: boolean;
+    existsInDb: boolean;
+    dbUsuarioAdmin?: string;
+    matchesExpected: boolean;
+    missingColumn?: boolean;
+    notConnected?: boolean;
+    error?: string;
+  }>;
+  onSaveMaestra: (
+    maestra: Maestra
+  ) => Promise<{ ok: boolean; error?: string }> | void;
+  onDeleteMaestra: (id: string) => void;
+  onVerifyAndRepairTeachersInDb?: () => Promise<{
+    ok: boolean;
+    repairedUsersCount: number;
+    activatedCount: number;
+    createdFromBoletasCount: number;
+    totalMaestras: number;
+    error?: string;
+  }>;
+  onUpdateOwnTeacherProfile: (newName: string, applyToGradeBoletas: boolean) => void;
+  onUpdateGradeBoletaDefaults: (
+    targetGrado: GradoEscolar | 'Todos',
+    defaults: {
+      titulo: string;
+      proyectoAprendizaje: string;
+      fechaEntrega: string;
+    }
+  ) => void;
+  onUpdateGradeFechaEntrega: (
+    targetGrado: GradoEscolar | 'Todos',
+    fechaEntrega: string
+  ) => void;
+  onSaveGradeIndicatorsBank: (
+    grado: GradoEscolar,
+    nextBank: IndicadorBase[]
+  ) => Promise<{ ok: boolean; error?: string }> | void;
+  onAddIndicatorToGrades?: (
+    targetGrados: GradoEscolar[],
+    indicator: Omit<IndicadorBase, 'id'>
+  ) => {
+    ok: boolean;
+    duplicates?: Array<{ grado: GradoEscolar; existing: IndicadorBase }>;
+  };
+  onCreateStudent: (student: Estudiante, boleta: BoletaInforme) => void;
+  onUpdateStudent: (student: Estudiante) => void;
+  onUpdateBoleta: (boleta: BoletaInforme) => void;
+  onDeleteStudent: (studentId: string) => void;
+  globalSearchQuery: string;
+  onChangeGlobalSearchQuery: (q: string) => void;
+  selectedStudentId: string | null;
+  onSelectStudentId: (id: string | null) => void;
+  routeGradeFilter?: 'Todos' | GradoEscolar | null;
+  onRouteChangeGradeFilter?: (grado: 'Todos' | GradoEscolar) => void;
+  routeBankGrade?: GradoEscolar | null;
+  onRouteChangeBankGrade?: (grado: GradoEscolar, openIndicators?: boolean) => void;
+  onOpenTemplateEditor?: () => void;
+  onRepairBoletaTable?: () => void;
+  supabaseReady?: boolean;
+  supabaseSyncError?: string | null;
+  onDismissSupabaseSyncError?: () => void;
+  onSyncDatabaseBeforeCheck?: () => Promise<boolean>;
+  onBatchImportPdfRosters?: (
+    payload: BatchPdfImportPayload,
+    onProgress?: (progress: BatchImportProgress) => void
+  ) => Promise<BatchImportResult>;
+  onRetrySyncAllToSupabase?: () => Promise<{ ok: boolean; message: string }>;
+  onOpenClearDatabaseModal?: () => void;
+  instrumentosEvaluacion?: InstrumentoEvaluacion[];
+  onSaveInstrumentoEvaluacion?: (
+    instrumento: InstrumentoEvaluacion
+  ) => Promise<{ ok: boolean; missingTable?: boolean; error?: string }>;
+  onDeleteInstrumentoEvaluacion?: (
+    id: string
+  ) => Promise<{ ok: boolean; missingTable?: boolean; error?: string }>;
+}
+
+function isoDateToSlash(iso: string): string {
+  const m = iso.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!m) return iso;
+  return `${m[3]}/${m[2]}/${m[1]}`;
+}
+
+function slashDateToIso(val: string): string {
+  const m = val.trim().match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{2,4})$/);
+  if (!m) return '';
+  const day = m[1].padStart(2, '0');
+  const month = m[2].padStart(2, '0');
+  const year = m[3].length === 2 ? `20${m[3]}` : m[3];
+  return `${year}-${month}-${day}`;
+}
+
+const AREAS_SUGERIDAS = [
+  'Lenguaje',
+  'Matemática',
+  'Ciencias Naturales',
+  'Ciencias Sociales',
+  'Educación Estética',
+  'Convivencia',
+];
+
+const NIVEL_CHECK_STYLES: Record<
+  IndicadorNivel,
+  { activeButton: string; activeBox: string }
+> = {
+  Iniciado: {
+    activeButton:
+      'bg-amber-50 border-amber-500 text-amber-950 ring-1 ring-amber-400/60',
+    activeBox: 'bg-amber-600 border-amber-600 text-white',
+  },
+  'En proceso': {
+    activeButton:
+      'bg-blue-50 border-blue-600 text-blue-950 ring-1 ring-blue-400/60',
+    activeBox: 'bg-blue-700 border-blue-700 text-white',
+  },
+  Alcanzado: {
+    activeButton:
+      'bg-emerald-50 border-emerald-600 text-emerald-950 ring-1 ring-emerald-400/60',
+    activeBox: 'bg-emerald-600 border-emerald-600 text-white',
+  },
+  Destacado: {
+    activeButton:
+      'bg-indigo-50 border-indigo-600 text-indigo-950 ring-1 ring-indigo-400/60',
+    activeBox: 'bg-indigo-700 border-indigo-700 text-white',
+  },
+};
+
+const LiteralCheckGroup: React.FC<{
+  label: string;
+  value: IndicadorNivel | '';
+  vineta?: IndicadorVineta;
+  onChange: (nivel: IndicadorNivel) => void;
+}> = ({ label, value, vineta, onChange }) => {
+  return (
+    <div className="space-y-1.5">
+      <span className="block text-[11px] font-semibold text-slate-700">
+        {label}
+      </span>
+      <div
+        role="radiogroup"
+        aria-label={label}
+        className="grid grid-cols-2 sm:grid-cols-4 gap-1.5"
+      >
+        {NIVELES_INDICADOR.map((nivel) => {
+          const checked = value === nivel;
+          const style = NIVEL_CHECK_STYLES[nivel];
+          return (
+            <button
+              key={nivel}
+              type="button"
+              role="radio"
+              aria-checked={checked}
+              onClick={() => onChange(nivel)}
+              className={`flex items-center gap-2 px-2.5 py-2 sm:py-1.5 text-xs font-medium rounded-lg border transition-all text-left cursor-pointer ${
+                checked
+                  ? style.activeButton
+                  : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50 hover:border-slate-300'
+              }`}
+            >
+              <span
+                aria-hidden="true"
+                className={`w-4 h-4 rounded border flex items-center justify-center shrink-0 transition-colors ${
+                  checked
+                    ? style.activeBox
+                    : 'bg-white border-slate-300 text-transparent'
+                }`}
+              >
+                <IndicadorVinetaIcon
+                  vineta={vineta}
+                  sizePx={11}
+                  strokeWidth={3}
+                />
+              </span>
+              <span className="truncate">{nivel}</span>
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
+};
+
+export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
+  session,
+  plantel,
+  maestras,
+  estudiantes,
+  boletas,
+  gradeIndicatorsBank,
+  activeTemplate,
+  activeSection,
+  onChangeSection: setActiveSection,
+  showBoletaHeaderEditor,
+  onToggleBoletaHeaderEditor,
+  onCloseBoletaHeaderEditor,
+  showTeacherProfileEditor,
+  onToggleTeacherProfileEditor,
+  onCloseTeacherProfileEditor,
+  onUpdatePlantel,
+  onSaveAdminUsername,
+  onVerifyAdminInDb,
+  onSaveMaestra,
+  onDeleteMaestra,
+  onVerifyAndRepairTeachersInDb,
+  onUpdateOwnTeacherProfile,
+  onUpdateGradeBoletaDefaults,
+  onUpdateGradeFechaEntrega,
+  onSaveGradeIndicatorsBank,
+  onAddIndicatorToGrades,
+  onCreateStudent,
+  onUpdateStudent,
+  onUpdateBoleta,
+  onDeleteStudent,
+  globalSearchQuery: searchQuery,
+  onChangeGlobalSearchQuery: setSearchQuery,
+  selectedStudentId,
+  onSelectStudentId: setSelectedStudentId,
+  routeGradeFilter,
+  onRouteChangeGradeFilter,
+  routeBankGrade,
+  onRouteChangeBankGrade,
+  onOpenTemplateEditor,
+  onRepairBoletaTable,
+  supabaseReady,
+  supabaseSyncError,
+  onDismissSupabaseSyncError,
+  onSyncDatabaseBeforeCheck,
+  onBatchImportPdfRosters,
+  onRetrySyncAllToSupabase,
+  onOpenClearDatabaseModal,
+  instrumentosEvaluacion = [],
+  onSaveInstrumentoEvaluacion,
+  onDeleteInstrumentoEvaluacion,
+}) => {
+  const isAdmin = session.role === 'admin';
+  const teacherGrados = useMemo(() => getSessionGrados(session), [session]);
+  const isMultiGradeTeacher = !isAdmin && teacherGrados.length > 1;
+  const isSharedInicialTeacher =
+    isMultiGradeTeacher && teacherGrados.every((g) => isInicialNivel(g));
+  const teacherScopeLabel = isSharedInicialTeacher
+    ? 'Educación Inicial (1er, 2do y 3er Nivel)'
+    : teacherGrados.join(', ');
+  const availableGradosForUser: GradoEscolar[] = useMemo(
+    () => (isAdmin ? GRADOS_ESCOLARES : teacherGrados),
+    [isAdmin, teacherGrados]
+  );
+
+  const [mobilePane, setMobilePane] = useState<'alumnos' | 'boleta' | 'documento'>('boleta');
+  const [gradeFilter, setGradeFilter] = useState<'Todos' | GradoEscolar>(() => {
+    if (routeGradeFilter && (routeGradeFilter === 'Todos' || availableGradosForUser.includes(routeGradeFilter))) {
+      return routeGradeFilter;
+    }
+    return isAdmin || isMultiGradeTeacher ? 'Todos' : session.grado ?? '1er Grado';
+  });
+  const [bankGrade, setBankGrade] = useState<GradoEscolar>(() => {
+    if (routeBankGrade && availableGradosForUser.includes(routeBankGrade)) {
+      return routeBankGrade;
+    }
+    return session.grado ?? availableGradosForUser[0] ?? '1er Grado';
+  });
+  const [showNewStudentForm, setShowNewStudentForm] = useState(false);
+
+  useEffect(() => {
+    if (!routeGradeFilter) return;
+    if (routeGradeFilter === 'Todos') {
+      if (isAdmin || isMultiGradeTeacher) {
+        setGradeFilter('Todos');
+      }
+      return;
+    }
+    if (availableGradosForUser.includes(routeGradeFilter)) {
+      setGradeFilter(routeGradeFilter);
+    }
+  }, [routeGradeFilter, availableGradosForUser, isAdmin, isMultiGradeTeacher]);
+
+  useEffect(() => {
+    if (routeBankGrade && availableGradosForUser.includes(routeBankGrade)) {
+      setBankGrade(routeBankGrade);
+    }
+  }, [routeBankGrade, availableGradosForUser]);
+
+  const handleSelectGradeFilter = (next: 'Todos' | GradoEscolar) => {
+    setGradeFilter(next);
+    onRouteChangeGradeFilter?.(next);
+  };
+
+  const handleSelectBankGrade = (
+    next: GradoEscolar,
+    openIndicators = false
+  ) => {
+    setBankGrade(next);
+    if (onRouteChangeBankGrade) {
+      onRouteChangeBankGrade(next, openIndicators);
+    } else if (openIndicators) {
+      setActiveSection('indicadores');
+    }
+  };
+  const [previewCollapsed, setPreviewCollapsed] = useState(false);
+  const [retryingSync, setRetryingSync] = useState(false);
+
+  // Teacher profile editor drawer/panel
+  const [teacherNameInput, setTeacherNameInput] = useState(session.displayName);
+  const [teacherProfileSaved, setTeacherProfileSaved] = useState(false);
+
+  // Top panel for shared boleta header/enunciado, proyecto de aprendizaje, and fecha de entrega
+  const defaultScopeGrado: GradoEscolar | 'Todos' =
+    isAdmin || isMultiGradeTeacher ? 'Todos' : session.grado ?? '1er Grado';
+  const [headerScopeGrado, setHeaderScopeGrado] = useState<GradoEscolar | 'Todos'>(
+    defaultScopeGrado
+  );
+  const [gradeDefaultsMap, setGradeDefaultsMap] = useState<
+    Partial<
+      Record<
+        GradoEscolar,
+        { titulo: string; proyectoAprendizaje: string; fechaEntrega: string }
+      >
+    >
+  >({});
+
+  const resolveHeaderDefaultsForScope = (scope: GradoEscolar | 'Todos') => {
+    const sample =
+      scope === 'Todos'
+        ? isAdmin
+          ? boletas[0]
+          : boletas.find((b) => hasSessionGradeAccess(session, b.grado)) ?? boletas[0]
+        : boletas.find((b) => b.grado === scope) ?? boletas[0];
+    const cached = scope !== 'Todos' ? gradeDefaultsMap[scope] : undefined;
+    const defaultTitulo =
+      (scope !== 'Todos' && isInicialNivel(scope)) || isSharedInicialTeacher
+        ? 'INFORME PEDAGÓGICO – EDUCACIÓN INICIAL'
+        : 'INFORME PEDAGÓGICO – EDUCACIÓN PRIMARIA';
+    return {
+      titulo: cached?.titulo ?? sample?.titulo ?? defaultTitulo,
+      proyectoAprendizaje:
+        cached?.proyectoAprendizaje ??
+        sample?.proyectoAprendizaje ??
+        'La comunidad de amigos de Jesús: Viviendo la empatía y el buen trato.',
+      fechaEntrega: cached?.fechaEntrega ?? sample?.fechaEntrega ?? '12/12/2025',
+    };
+  };
+
+  const initialHeader = resolveHeaderDefaultsForScope(defaultScopeGrado);
+  const [headerTituloInput, setHeaderTituloInput] = useState(initialHeader.titulo);
+  const [headerProyectoInput, setHeaderProyectoInput] = useState(
+    initialHeader.proyectoAprendizaje
+  );
+  const [headerFechaInput, setHeaderFechaInput] = useState(
+    initialHeader.fechaEntrega
+  );
+  const [headerSaved, setHeaderSaved] = useState(false);
+
+  // Barra directa para aplicar Fecha de entrega general (sin tener que abrir otros menús)
+  const [generalFechaInput, setGeneralFechaInput] = useState(
+    initialHeader.fechaEntrega
+  );
+  const [generalFechaScope, setGeneralFechaScope] = useState<GradoEscolar | 'Todos'>(
+    defaultScopeGrado
+  );
+  const [generalFechaSaved, setGeneralFechaSaved] = useState(false);
+
+  // Fullscreen read-only preview modal for inspecting the boleta document larger
+  const [expandedPreviewOpen, setExpandedPreviewOpen] = useState(false);
+  const [shareFeedback, setShareFeedback] = useState<string | null>(null);
+
+  // Quick-add indicator form state (used inside the dedicated "Indicadores del grado" section)
+  const [newIndArea, setNewIndArea] = useState('Lenguaje');
+  const [newIndDesc, setNewIndDesc] = useState('');
+  const [newIndVineta, setNewIndVineta] = useState<IndicadorVineta>('check');
+  const [addIndTargetMode, setAddIndTargetMode] = useState<'single' | 'multi'>('single');
+  const [addIndTargetGrades, setAddIndTargetGrades] = useState<GradoEscolar[]>([
+    session.grado ?? availableGradosForUser[0] ?? '1er Grado',
+  ]);
+  const [addIndFeedback, setAddIndFeedback] = useState<string | null>(null);
+
+  // Strict confirmation modal state before deleting a student
+  const [studentPendingDelete, setStudentPendingDelete] =
+    useState<Estudiante | null>(null);
+  const [deleteConfirmNameInput, setDeleteConfirmNameInput] = useState('');
+  const [deleteConfirmAcknowledged, setDeleteConfirmAcknowledged] =
+    useState(false);
+
+  // Confirmation modal state before deleting a grade indicator
+  const [indicatorPendingDelete, setIndicatorPendingDelete] =
+    useState<IndicadorBase | null>(null);
+  const [deleteIndConfirmed, setDeleteIndConfirmed] = useState(false);
+
+  // Popup modal when trying to add a duplicate indicator in the same grade
+  const [duplicateIndicatorModal, setDuplicateIndicatorModal] = useState<{
+    descripcion: string;
+    matches: Array<{ grado: GradoEscolar; existing: IndicadorBase }>;
+  } | null>(null);
+
+  // Drag-and-drop state for indicator reordering inside the grade indicator bank
+  const [draggingIndIndex, setDraggingIndIndex] = useState<number | null>(null);
+  const [dragOverIndIndex, setDragOverIndIndex] = useState<number | null>(null);
+
+  // Per-indicator edit draft and explicit save feedback
+  const [editingIndDrafts, setEditingIndDrafts] = useState<
+    Record<string, { area: string; descripcion: string; vineta: IndicadorVineta }>
+  >({});
+  const [savingIndId, setSavingIndId] = useState<string | null>(null);
+  const [indSaveFeedback, setIndSaveFeedback] = useState<
+    Record<string, { type: 'ok' | 'error'; text: string }>
+  >({});
+  const [bankHeaderFeedback, setBankHeaderFeedback] = useState<string | null>(null);
+
+  const boletaByStudentId = useMemo(
+    () => new Map(boletas.map((b) => [b.estudianteId, b])),
+    [boletas]
+  );
+
+  // Strict grade isolation for teachers (supports shared Educación Inicial levels)
+  const roleAccessibleStudents = useMemo(() => {
+    const base = isAdmin
+      ? estudiantes
+      : estudiantes.filter((e) => hasSessionGradeAccess(session, e.grado));
+    return [...base].sort(compareEstudiantesByGradoAndName);
+  }, [isAdmin, estudiantes, session]);
+
+  const scopedStudents = useMemo(() => {
+    const byGrade =
+      (isAdmin || isMultiGradeTeacher) && gradeFilter !== 'Todos'
+        ? roleAccessibleStudents.filter((e) => e.grado === gradeFilter)
+        : roleAccessibleStudents;
+
+    const filtered = !searchQuery.trim()
+      ? byGrade
+      : byGrade.filter((e) =>
+          matchesStudentGlobalSearch(e, boletaByStudentId.get(e.id), searchQuery)
+        );
+    return filtered;
+  }, [
+    isAdmin,
+    isMultiGradeTeacher,
+    roleAccessibleStudents,
+    gradeFilter,
+    searchQuery,
+    boletaByStudentId,
+  ]);
+
+  const prevSelectedStudentIdRef = useRef<string | null>(selectedStudentId);
+  useEffect(() => {
+    if (
+      selectedStudentId &&
+      selectedStudentId !== prevSelectedStudentIdRef.current
+    ) {
+      setMobilePane('boleta');
+    }
+    prevSelectedStudentIdRef.current = selectedStudentId;
+  }, [selectedStudentId]);
+
+  const selectedStudent = useMemo(
+    () =>
+      scopedStudents.find((e) => e.id === selectedStudentId) ??
+      scopedStudents[0] ??
+      null,
+    [scopedStudents, selectedStudentId]
+  );
+
+  const selectedBoleta = useMemo(
+    () =>
+      selectedStudent
+        ? boletas.find((b) => b.estudianteId === selectedStudent.id) ?? null
+        : null,
+    [boletas, selectedStudent]
+  );
+
+  // Quick add student state
+  const [newEstNombres, setNewEstNombres] = useState('');
+  const [newEstApellidos, setNewEstApellidos] = useState('');
+  const [newEstTipoCedula, setNewEstTipoCedula] = useState<TipoCedula>('C.E.');
+  const [newEstCedula, setNewEstCedula] = useState('');
+  const [newEstSeccion, setNewEstSeccion] = useState('A');
+  const [newEstGrado, setNewEstGrado] = useState<GradoEscolar>(
+    session.grado ?? availableGradosForUser[0] ?? '1er Grado'
+  );
+  const [newEstLugar, setNewEstLugar] = useState('');
+  const [newEstFecha, setNewEstFecha] = useState('');
+  const [newEstRep, setNewEstRep] = useState('');
+
+  // Quick add teacher state (Admin only)
+  const [newMaestraNombre, setNewMaestraNombre] = useState('');
+  const [newMaestraGrado, setNewMaestraGrado] = useState<GradoEscolar>('1er Grado');
+  const [newMaestraUsuario, setNewMaestraUsuario] = useState('');
+  const [newMaestraUsuarioTouched, setNewMaestraUsuarioTouched] = useState(false);
+  const [teacherFormFeedback, setTeacherFormFeedback] = useState<{
+    type: 'ok' | 'error';
+    text: string;
+  } | null>(null);
+  const [editingUsuarioById, setEditingUsuarioById] = useState<
+    Record<string, string>
+  >({});
+  const [rowUserFeedback, setRowUserFeedback] = useState<
+    Record<string, { type: 'ok' | 'error'; text: string }>
+  >({});
+  const [dbRepairBusy, setDbRepairBusy] = useState(false);
+  const [dbAuditFeedback, setDbAuditFeedback] = useState<{
+    type: 'ok' | 'error';
+    text: string;
+  } | null>(null);
+
+  const currentAdminUsuario =
+    normalizeAdminUsername(plantel.usuarioAdmin ?? '') || DEFAULT_ADMIN_USERNAME;
+
+  const teacherDbAudit = useMemo(
+    () =>
+      auditTeacherAccounts(
+        maestras,
+        boletas,
+        estudiantes,
+        currentAdminUsuario
+      ),
+    [maestras, boletas, estudiantes, currentAdminUsuario]
+  );
+
+  // Plantel & admin user saved indicators
+  const [plantelSaved, setPlantelSaved] = useState(false);
+  const [adminUserInput, setAdminUserInput] = useState(currentAdminUsuario);
+  const [showAdminUsuario, setShowAdminUsuario] = useState(false);
+  const [adminUserSaving, setAdminUserSaving] = useState(false);
+  const [adminUserVerifying, setAdminUserVerifying] = useState(false);
+  const [adminUserFeedback, setAdminUserFeedback] = useState<{
+    type: 'ok' | 'error' | 'warn';
+    text: string;
+    missingColumn?: boolean;
+  } | null>(null);
+  const [copiedAdminSql, setCopiedAdminSql] = useState(false);
+
+  // Batch PDF download modal (admin and teacher)
+  const [batchDownloadOpen, setBatchDownloadOpen] = useState(false);
+  const [batchDownloadScope, setBatchDownloadScope] = useState<
+    GradoEscolar | 'Todos'
+  >('Todos');
+  const [batchDownloadFormat, setBatchDownloadFormat] = useState<
+    'combined_pdf' | 'zip'
+  >('combined_pdf');
+  const [batchDownloadBusy, setBatchDownloadBusy] = useState(false);
+  const [batchDownloadProgress, setBatchDownloadProgress] = useState<{
+    current: number;
+    total: number;
+  } | null>(null);
+  const [batchDownloadFeedback, setBatchDownloadFeedback] = useState<{
+    type: 'ok' | 'error';
+    text: string;
+  } | null>(null);
+
+  useEffect(() => {
+    setAdminUserInput(currentAdminUsuario);
+  }, [currentAdminUsuario]);
+
+  const handleQuickCreateStudent = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newEstNombres.trim() || !newEstApellidos.trim()) return;
+
+    const targetGrado: GradoEscolar =
+      isAdmin || isMultiGradeTeacher
+        ? newEstGrado
+        : session.grado ?? '1er Grado';
+
+    const gradeTeacher =
+      maestras.find((m) => m.activa && getMaestraGrados(m).includes(targetGrado))
+        ?.nombre ??
+      (session.role === 'teacher' ? session.displayName : 'Docente de Grado');
+
+    const now = new Date().toISOString();
+    const estId = `est_${Date.now()}`;
+    const student: Estudiante = {
+      id: estId,
+      grado: targetGrado,
+      tipoCedula: newEstTipoCedula,
+      cedulaEscolar: newEstCedula.trim(),
+      seccion: newEstSeccion.trim() || 'A',
+      nombres: newEstNombres.trim(),
+      apellidos: newEstApellidos.trim(),
+      lugarNacimiento: newEstLugar.trim() || 'Por definir',
+      fechaNacimiento: newEstFecha.trim() || '01/01/2019',
+      representante: newEstRep.trim() || 'Por definir',
+      createdAt: now,
+    };
+
+    const gradeSampleBoleta = boletas.find((b) => b.grado === targetGrado);
+    const cachedDefaults = gradeDefaultsMap[targetGrado];
+    const activeBank = gradeIndicatorsBank[targetGrado] ?? [];
+
+    const boleta: BoletaInforme = {
+      id: `bol_${Date.now()}`,
+      estudianteId: estId,
+      grado: targetGrado,
+      titulo:
+        cachedDefaults?.titulo ??
+        gradeSampleBoleta?.titulo ??
+        (isInicialNivel(targetGrado)
+          ? 'INFORME PEDAGÓGICO – EDUCACIÓN INICIAL'
+          : 'INFORME PEDAGÓGICO – EDUCACIÓN PRIMARIA'),
+      docenteNombre: gradeTeacher,
+      fechaEntrega:
+        cachedDefaults?.fechaEntrega ??
+        gradeSampleBoleta?.fechaEntrega ??
+        '12/12/2025',
+      proyectoAprendizaje:
+        cachedDefaults?.proyectoAprendizaje ??
+        gradeSampleBoleta?.proyectoAprendizaje ??
+        'La comunidad de amigos de Jesús: Viviendo la empatía y el buen trato.',
+      indicadores: activeBank.map((base) => ({
+        id: base.id,
+        area: base.area,
+        descripcion: base.descripcion,
+        nivel: '',
+        vineta: normalizeIndicadorVineta(base.vineta),
+      })),
+      recomendaciones: '',
+      updatedAt: now,
+    };
+
+    onCreateStudent(student, boleta);
+    setSelectedStudentId(estId);
+    setNewEstNombres('');
+    setNewEstApellidos('');
+    setNewEstTipoCedula('C.E.');
+    setNewEstCedula('');
+    setNewEstSeccion('A');
+    setNewEstLugar('');
+    setNewEstFecha('');
+    setNewEstRep('');
+    setShowNewStudentForm(false);
+  };
+
+  const handleAddTeacher = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!isAdmin) return;
+    setTeacherFormFeedback(null);
+
+    const cleanNombre = newMaestraNombre.trim();
+    if (!cleanNombre) {
+      setTeacherFormFeedback({
+        type: 'error',
+        text: 'Ingresa el nombre completo de la maestra.',
+      });
+      return;
+    }
+
+    const rawCandidate =
+      newMaestraUsuario.trim() ||
+      suggestUniqueTeacherUsername(
+        cleanNombre,
+        newMaestraGrado,
+        maestras,
+        undefined,
+        currentAdminUsuario
+      );
+
+    const validation = validateTeacherUsername(
+      rawCandidate,
+      maestras,
+      undefined,
+      currentAdminUsuario
+    );
+    if (!validation.valid) {
+      setTeacherFormFeedback({
+        type: 'error',
+        text: validation.error ?? 'Usuario inválido.',
+      });
+      return;
+    }
+
+    const newTeacher: Maestra = {
+      id: `maestra_${Date.now()}`,
+      nombre: cleanNombre,
+      grado: newMaestraGrado,
+      grados: isInicialNivel(newMaestraGrado)
+        ? [...INICIAL_NIVELES]
+        : [newMaestraGrado],
+      usuario: validation.normalized,
+      activa: true,
+      createdAt: new Date().toISOString(),
+    };
+
+    const saveResult = await Promise.resolve(onSaveMaestra(newTeacher));
+    if (saveResult && !saveResult.ok) {
+      setTeacherFormFeedback({
+        type: 'error',
+        text: saveResult.error ?? 'No se pudo registrar la maestra en la base de datos.',
+      });
+      return;
+    }
+
+    setNewMaestraNombre('');
+    setNewMaestraUsuario('');
+    setNewMaestraUsuarioTouched(false);
+    setTeacherFormFeedback({
+      type: 'ok',
+      text: `Maestra "${cleanNombre}" registrada con acceso activo mediante el usuario "${validation.normalized}".`,
+    });
+  };
+
+  const handleSaveExistingTeacherUsuario = async (m: Maestra) => {
+    const draft = editingUsuarioById[m.id] ?? m.usuario;
+    const validation = validateTeacherUsername(
+      draft,
+      maestras,
+      m.id,
+      currentAdminUsuario
+    );
+    if (!validation.valid) {
+      setRowUserFeedback((prev) => ({
+        ...prev,
+        [m.id]: {
+          type: 'error',
+          text: validation.error ?? 'Usuario inválido.',
+        },
+      }));
+      return;
+    }
+
+    const saveResult = await Promise.resolve(
+      onSaveMaestra({ ...m, usuario: validation.normalized })
+    );
+    if (saveResult && !saveResult.ok) {
+      setRowUserFeedback((prev) => ({
+        ...prev,
+        [m.id]: {
+          type: 'error',
+          text: saveResult.error ?? 'Error al guardar en la base de datos.',
+        },
+      }));
+      return;
+    }
+
+    setEditingUsuarioById((prev) => {
+      const next = { ...prev };
+      delete next[m.id];
+      return next;
+    });
+    setRowUserFeedback((prev) => ({
+      ...prev,
+      [m.id]: {
+        type: 'ok',
+        text: `Usuario "${validation.normalized}" guardado.`,
+      },
+    }));
+    setTimeout(() => {
+      setRowUserFeedback((prev) => {
+        const next = { ...prev };
+        delete next[m.id];
+        return next;
+      });
+    }, 2400);
+  };
+
+  const handleRunTeacherDbAuditRepair = async () => {
+    if (!onVerifyAndRepairTeachersInDb) return;
+    setDbRepairBusy(true);
+    setDbAuditFeedback(null);
+    try {
+      const res = await onVerifyAndRepairTeachersInDb();
+      if (!res.ok) {
+        setDbAuditFeedback({
+          type: 'error',
+          text: res.error ?? 'No se pudo completar la verificación en la base de datos.',
+        });
+        return;
+      }
+      const parts: string[] = [];
+      if (res.createdFromBoletasCount > 0) {
+        parts.push(
+          `${res.createdFromBoletasCount} cuenta(s) docente(s) creada(s) con usuario de acceso`
+        );
+      }
+      if (res.repairedUsersCount > 0) {
+        parts.push(`${res.repairedUsersCount} usuario(s) corregido(s)`);
+      }
+      if (res.activatedCount > 0) {
+        parts.push(`${res.activatedCount} cuenta(s) activada(s)`);
+      }
+      setDbAuditFeedback({
+        type: 'ok',
+        text:
+          parts.length > 0
+            ? `Verificación completada en BBDD: ${parts.join(', ')}. Total activas: ${res.totalMaestras}.`
+            : `Base de datos verificada: las ${res.totalMaestras} maestra(s) tienen usuario válido y acceso activo.`,
+      });
+    } catch (err) {
+      setDbAuditFeedback({
+        type: 'error',
+        text:
+          err instanceof Error
+            ? err.message
+            : 'Error inesperado al verificar accesos.',
+      });
+    } finally {
+      setDbRepairBusy(false);
+    }
+  };
+
+  const handleSaveAdminUserForm = async () => {
+    if (!onSaveAdminUsername) return;
+    setAdminUserSaving(true);
+    setAdminUserFeedback(null);
+    try {
+      const res = await onSaveAdminUsername(adminUserInput);
+      if (res.ok && res.verifiedInDb) {
+        setAdminUserFeedback({
+          type: 'ok',
+          text: showAdminUsuario
+            ? `Usuario "${res.savedUsuario}" guardado y verificado en Supabase (tabla configuracion_plantel).`
+            : 'Usuario administrador guardado y verificado en Supabase (tabla configuracion_plantel).',
+        });
+      } else if (res.ok) {
+        setAdminUserFeedback({
+          type: 'warn',
+          text: showAdminUsuario
+            ? `Usuario "${res.savedUsuario}" guardado localmente. Conecta Supabase para verificarlo en la base de datos.`
+            : 'Usuario administrador guardado localmente. Conecta Supabase para verificarlo en la base de datos.',
+        });
+      } else {
+        setAdminUserFeedback({
+          type: 'error',
+          text: res.error ?? 'No se pudo guardar el usuario del Administrador.',
+          missingColumn: res.missingColumn,
+        });
+      }
+    } catch (err) {
+      setAdminUserFeedback({
+        type: 'error',
+        text:
+          err instanceof Error
+            ? err.message
+            : 'Error inesperado al guardar el usuario del Administrador.',
+      });
+    } finally {
+      setAdminUserSaving(false);
+    }
+  };
+
+  const handleVerifyAdminUserInDb = async () => {
+    if (!onVerifyAdminInDb) return;
+    setAdminUserVerifying(true);
+    setAdminUserFeedback(null);
+    try {
+      const res = await onVerifyAdminInDb();
+      if (res.notConnected) {
+        setAdminUserFeedback({
+          type: 'warn',
+          text: res.error ?? 'Supabase no está conectado en esta sesión.',
+        });
+      } else if (res.missingColumn) {
+        setAdminUserFeedback({
+          type: 'error',
+          text:
+            res.error ??
+            'Falta la columna usuario_admin en la tabla configuracion_plantel de Supabase.',
+          missingColumn: true,
+        });
+      } else if (res.ok && res.existsInDb) {
+        setAdminUserFeedback({
+          type: 'ok',
+          text: showAdminUsuario
+            ? `Verificado en BD: configuracion_plantel tiene guardado el usuario "${res.dbUsuarioAdmin}".`
+            : 'Verificado en BD: configuracion_plantel tiene el usuario administrador guardado y sincronizado.',
+        });
+      } else {
+        setAdminUserFeedback({
+          type: 'error',
+          text:
+            res.error ??
+            'No se pudo confirmar el usuario del Administrador en Supabase.',
+        });
+      }
+    } catch (err) {
+      setAdminUserFeedback({
+        type: 'error',
+        text:
+          err instanceof Error
+            ? err.message
+            : 'Error inesperado al consultar la base de datos.',
+      });
+    } finally {
+      setAdminUserVerifying(false);
+    }
+  };
+
+  const handleSaveTeacherProfile = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!teacherNameInput.trim()) return;
+    onUpdateOwnTeacherProfile(teacherNameInput.trim(), true);
+    setTeacherProfileSaved(true);
+    setTimeout(() => setTeacherProfileSaved(false), 1800);
+  };
+
+  useEffect(() => {
+    if (!showBoletaHeaderEditor) return;
+    const targetScope: GradoEscolar | 'Todos' =
+      isAdmin || isMultiGradeTeacher
+        ? gradeFilter
+        : session.grado ?? '1er Grado';
+    const resolved = resolveHeaderDefaultsForScope(targetScope);
+    setHeaderScopeGrado(targetScope);
+    setHeaderTituloInput(resolved.titulo);
+    setHeaderProyectoInput(resolved.proyectoAprendizaje);
+    setHeaderFechaInput(resolved.fechaEntrega);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [showBoletaHeaderEditor]);
+
+  useEffect(() => {
+    if (!showTeacherProfileEditor) return;
+    setTeacherNameInput(session.displayName);
+  }, [showTeacherProfileEditor, session.displayName]);
+
+  const handleOpenBoletaHeaderEditor = () => {
+    onToggleBoletaHeaderEditor();
+  };
+
+  const handleSaveBoletaHeaderDefaults = (e: React.FormEvent) => {
+    e.preventDefault();
+    const scopeToApply: GradoEscolar | 'Todos' =
+      isAdmin || isMultiGradeTeacher
+        ? headerScopeGrado
+        : session.grado ?? '1er Grado';
+    const fallbackTitle =
+      (scopeToApply !== 'Todos' && isInicialNivel(scopeToApply)) ||
+      isSharedInicialTeacher
+        ? 'INFORME PEDAGÓGICO – EDUCACIÓN INICIAL'
+        : 'INFORME PEDAGÓGICO – EDUCACIÓN PRIMARIA';
+
+    const payload = {
+      titulo: stripTextareaLineBreaks(headerTituloInput).trim() || fallbackTitle,
+      proyectoAprendizaje: stripTextareaLineBreaks(headerProyectoInput).trim(),
+      fechaEntrega: headerFechaInput.trim(),
+    };
+
+    setGradeDefaultsMap((prev) => {
+      if (scopeToApply === 'Todos') {
+        const nextAll: Partial<
+          Record<
+            GradoEscolar,
+            { titulo: string; proyectoAprendizaje: string; fechaEntrega: string }
+          >
+        > = { ...prev };
+        for (const g of availableGradosForUser) {
+          nextAll[g] = payload;
+        }
+        return nextAll;
+      }
+      return { ...prev, [scopeToApply]: payload };
+    });
+
+    setGeneralFechaInput(payload.fechaEntrega);
+    onUpdateGradeBoletaDefaults(scopeToApply, payload);
+    setHeaderSaved(true);
+    setTimeout(() => setHeaderSaved(false), 1800);
+  };
+
+  const applyGeneralFechaEntrega = (
+    targetScope: GradoEscolar | 'Todos',
+    rawFecha: string
+  ) => {
+    const cleanFecha = rawFecha.trim();
+    if (!cleanFecha) return;
+
+    setGradeDefaultsMap((prev) => {
+      const next = { ...prev };
+      const gradosToUpdate =
+        targetScope === 'Todos' ? availableGradosForUser : [targetScope];
+      for (const g of gradosToUpdate) {
+        const base = resolveHeaderDefaultsForScope(g);
+        next[g] = {
+          ...(prev[g] ?? base),
+          fechaEntrega: cleanFecha,
+        };
+      }
+      return next;
+    });
+
+    setGeneralFechaInput(cleanFecha);
+    setHeaderFechaInput(cleanFecha);
+    onUpdateGradeFechaEntrega(targetScope, cleanFecha);
+    setGeneralFechaSaved(true);
+    setTimeout(() => setGeneralFechaSaved(false), 1800);
+  };
+
+  const generalScopeBoletasCount = useMemo(() => {
+    const scopeToCount =
+      isAdmin || isMultiGradeTeacher
+        ? generalFechaScope
+        : session.grado ?? '1er Grado';
+    return roleAccessibleStudents.filter((e) =>
+      scopeToCount === 'Todos' ? true : e.grado === scopeToCount
+    ).length;
+  }, [
+    isAdmin,
+    isMultiGradeTeacher,
+    generalFechaScope,
+    session.grado,
+    roleAccessibleStudents,
+  ]);
+
+  // Manejadores del apartado dedicado "Indicadores del grado"
+  const activeBankGrado: GradoEscolar =
+    isAdmin || isMultiGradeTeacher ? bankGrade : session.grado ?? '1er Grado';
+  const activeGradeIndicators = gradeIndicatorsBank[activeBankGrado] ?? [];
+
+  const effectiveAddTargetGrades: GradoEscolar[] =
+    isAdmin || isMultiGradeTeacher
+      ? addIndTargetMode === 'single'
+        ? [activeBankGrado]
+        : addIndTargetGrades
+      : [activeBankGrado];
+
+  const toggleAddIndTargetGrade = (g: GradoEscolar) => {
+    setAddIndTargetGrades((prev) =>
+      prev.includes(g) ? prev.filter((item) => item !== g) : [...prev, g]
+    );
+    if (addIndFeedback) setAddIndFeedback(null);
+  };
+
+  const normalizeIndicatorCompareText = (txt: string): string =>
+    txt.trim().replace(/\s+/g, ' ').toLowerCase();
+
+  const handleAddBankIndicator = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newIndDesc.trim() || effectiveAddTargetGrades.length === 0) return;
+
+    const cleanDesc = stripTextareaLineBreaks(newIndDesc).trim();
+    const normNewDesc = normalizeIndicatorCompareText(cleanDesc);
+    const localDuplicates: Array<{ grado: GradoEscolar; existing: IndicadorBase }> = [];
+    for (const g of effectiveAddTargetGrades) {
+      const existing = (gradeIndicatorsBank[g] ?? []).find(
+        (item) => normalizeIndicatorCompareText(item.descripcion) === normNewDesc
+      );
+      if (existing) {
+        localDuplicates.push({ grado: g, existing });
+      }
+    }
+
+    if (localDuplicates.length > 0) {
+      setDuplicateIndicatorModal({
+        descripcion: cleanDesc,
+        matches: localDuplicates,
+      });
+      return;
+    }
+
+    const basePayload = {
+      area: newIndArea.trim() || 'General',
+      descripcion: cleanDesc,
+      vineta: newIndVineta,
+    };
+
+    if (onAddIndicatorToGrades) {
+      const res = onAddIndicatorToGrades(effectiveAddTargetGrades, basePayload);
+      if (!res.ok && res.duplicates && res.duplicates.length > 0) {
+        setDuplicateIndicatorModal({
+          descripcion: cleanDesc,
+          matches: res.duplicates,
+        });
+        return;
+      }
+    } else {
+      effectiveAddTargetGrades.forEach((g, idx) => {
+        const list = gradeIndicatorsBank[g] ?? [];
+        onSaveGradeIndicatorsBank(g, [
+          ...list,
+          {
+            id: `ind_${Date.now()}_${idx}`,
+            ...basePayload,
+          },
+        ]);
+      });
+    }
+
+    if (!effectiveAddTargetGrades.includes(activeBankGrado)) {
+      handleSelectBankGrade(effectiveAddTargetGrades[0], false);
+    }
+
+    setNewIndDesc('');
+    setAddIndFeedback(
+      effectiveAddTargetGrades.length === 1
+        ? `Indicador agregado correctamente a ${effectiveAddTargetGrades[0]}.`
+        : `Indicador agregado correctamente a ${effectiveAddTargetGrades.length} grados: ${effectiveAddTargetGrades.join(', ')}.`
+    );
+  };
+
+  const showIndCardFeedback = (
+    indId: string,
+    feedback: { type: 'ok' | 'error'; text: string }
+  ) => {
+    setIndSaveFeedback((prev) => ({ ...prev, [indId]: feedback }));
+    if (feedback.type === 'ok') {
+      setTimeout(() => {
+        setIndSaveFeedback((prev) => {
+          if (prev[indId]?.text !== feedback.text) return prev;
+          const next = { ...prev };
+          delete next[indId];
+          return next;
+        });
+      }, 2800);
+    }
+  };
+
+  const showBankHeaderToast = (text: string) => {
+    setBankHeaderFeedback(text);
+    setTimeout(() => {
+      setBankHeaderFeedback((prev) => (prev === text ? null : prev));
+    }, 2800);
+  };
+
+  const handleStageIndicatorEdit = (
+    item: IndicadorBase,
+    patch: Partial<{ area: string; descripcion: string; vineta: IndicadorVineta }>
+  ) => {
+    const cleanPatch =
+      typeof patch.descripcion === 'string'
+        ? { ...patch, descripcion: stripTextareaLineBreaks(patch.descripcion) }
+        : patch;
+
+    setIndSaveFeedback((prev) => {
+      if (!prev[item.id]) return prev;
+      const next = { ...prev };
+      delete next[item.id];
+      return next;
+    });
+
+    setEditingIndDrafts((prev) => {
+      const current = prev[item.id] ?? {
+        area: item.area,
+        descripcion: item.descripcion,
+        vineta: normalizeIndicadorVineta(item.vineta),
+      };
+      const updated = { ...current, ...cleanPatch };
+      const matchesSaved =
+        updated.area === item.area &&
+        updated.descripcion === item.descripcion &&
+        updated.vineta === normalizeIndicadorVineta(item.vineta);
+      if (matchesSaved) {
+        const next = { ...prev };
+        delete next[item.id];
+        return next;
+      }
+      return { ...prev, [item.id]: updated };
+    });
+  };
+
+  const handleDiscardIndicatorEdit = (indId: string) => {
+    setEditingIndDrafts((prev) => {
+      const next = { ...prev };
+      delete next[indId];
+      return next;
+    });
+    setIndSaveFeedback((prev) => {
+      if (!prev[indId]) return prev;
+      const next = { ...prev };
+      delete next[indId];
+      return next;
+    });
+  };
+
+  const handleCommitIndicatorEdit = async (
+    item: IndicadorBase,
+    overridePatch?: Partial<{ area: string; descripcion: string; vineta: IndicadorVineta }>
+  ) => {
+    const draft = editingIndDrafts[item.id];
+    const nextArea = (overridePatch?.area ?? draft?.area ?? item.area).trim() || 'General';
+    const nextDesc = stripTextareaLineBreaks(
+      overridePatch?.descripcion ?? draft?.descripcion ?? item.descripcion
+    ).trim();
+    const nextVineta = normalizeIndicadorVineta(
+      overridePatch?.vineta ?? draft?.vineta ?? item.vineta
+    );
+
+    if (!nextDesc) {
+      showIndCardFeedback(item.id, {
+        type: 'error',
+        text: 'La descripción del indicador no puede quedar vacía.',
+      });
+      return;
+    }
+
+    const normNewDesc = normalizeIndicatorCompareText(nextDesc);
+    const duplicateOther = activeGradeIndicators.find(
+      (other) =>
+        other.id !== item.id &&
+        normalizeIndicatorCompareText(other.descripcion) === normNewDesc
+    );
+    if (duplicateOther) {
+      setDuplicateIndicatorModal({
+        descripcion: nextDesc,
+        matches: [{ grado: activeBankGrado, existing: duplicateOther }],
+      });
+      return;
+    }
+
+    const next = activeGradeIndicators.map((entry) =>
+      entry.id === item.id
+        ? {
+            ...entry,
+            area: nextArea,
+            descripcion: nextDesc,
+            vineta: nextVineta,
+          }
+        : entry
+    );
+
+    setSavingIndId(item.id);
+    try {
+      const res = await Promise.resolve(
+        onSaveGradeIndicatorsBank(activeBankGrado, next)
+      );
+      if (res && !res.ok) {
+        showIndCardFeedback(item.id, {
+          type: 'error',
+          text: res.error ?? 'No se pudo guardar en Supabase.',
+        });
+        return;
+      }
+
+      setEditingIndDrafts((prev) => {
+        const copy = { ...prev };
+        delete copy[item.id];
+        return copy;
+      });
+      showIndCardFeedback(item.id, {
+        type: 'ok',
+        text: 'Guardado',
+      });
+    } finally {
+      setSavingIndId((prev) => (prev === item.id ? null : prev));
+    }
+  };
+
+  const handleApplyVinetaToAllGradeIndicators = async (vineta: IndicadorVineta) => {
+    setNewIndVineta(vineta);
+    if (activeGradeIndicators.length === 0) return;
+    const next = activeGradeIndicators.map((item) => ({
+      ...item,
+      vineta,
+    }));
+    const res = await Promise.resolve(
+      onSaveGradeIndicatorsBank(activeBankGrado, next)
+    );
+    if (!res || res.ok) {
+      showBankHeaderToast('Viñeta aplicada y guardada');
+    }
+  };
+
+  const handleDeleteBankIndicator = async (indId: string) => {
+    handleDiscardIndicatorEdit(indId);
+    const next = activeGradeIndicators.filter((item) => item.id !== indId);
+    const res = await Promise.resolve(
+      onSaveGradeIndicatorsBank(activeBankGrado, next)
+    );
+    if (!res || res.ok) {
+      showBankHeaderToast('Indicador eliminado y guardado');
+    }
+  };
+
+  const openDeleteIndicatorModal = (item: IndicadorBase) => {
+    setIndicatorPendingDelete(item);
+    setDeleteIndConfirmed(false);
+  };
+
+  const closeDeleteIndicatorModal = () => {
+    setIndicatorPendingDelete(null);
+    setDeleteIndConfirmed(false);
+  };
+
+  const handleConfirmDeleteIndicator = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!indicatorPendingDelete || !deleteIndConfirmed) return;
+    const idToRemove = indicatorPendingDelete.id;
+    closeDeleteIndicatorModal();
+    void handleDeleteBankIndicator(idToRemove);
+  };
+
+  const affectedStudentsInBankGrade = useMemo(
+    () => estudiantes.filter((e) => e.grado === activeBankGrado).length,
+    [estudiantes, activeBankGrado]
+  );
+
+  const pendingIndicatorEvaluatedCount = useMemo(() => {
+    if (!indicatorPendingDelete) return 0;
+    return boletas.reduce((acc, bol) => {
+      if (bol.grado !== activeBankGrado) return acc;
+      const match = bol.indicadores.find(
+        (i) => i.id === indicatorPendingDelete.id && Boolean(i.nivel)
+      );
+      return match ? acc + 1 : acc;
+    }, 0);
+  }, [boletas, activeBankGrado, indicatorPendingDelete]);
+
+  const totalGradeBankIndicatorsCount = useMemo(
+    () =>
+      Object.values(gradeIndicatorsBank).reduce(
+        (sum, list) => sum + (list?.length ?? 0),
+        0
+      ),
+    [gradeIndicatorsBank]
+  );
+
+  const reorderBankIndicators = async (fromIdx: number, toIdx: number) => {
+    if (
+      fromIdx < 0 ||
+      toIdx < 0 ||
+      fromIdx >= activeGradeIndicators.length ||
+      toIdx >= activeGradeIndicators.length ||
+      fromIdx === toIdx
+    ) {
+      return;
+    }
+    const next = [...activeGradeIndicators];
+    const [moved] = next.splice(fromIdx, 1);
+    next.splice(toIdx, 0, moved);
+    const res = await Promise.resolve(
+      onSaveGradeIndicatorsBank(activeBankGrado, next)
+    );
+    if (!res || res.ok) {
+      showBankHeaderToast('Orden actualizado y guardado');
+    }
+  };
+
+  const handleUpdateStudentIndicatorNivel = (
+    indId: string,
+    nivel: IndicadorNivel
+  ) => {
+    if (!selectedBoleta) return;
+    onUpdateBoleta({
+      ...selectedBoleta,
+      indicadores: selectedBoleta.indicadores.map((ind) =>
+        ind.id === indId ? { ...ind, nivel } : ind
+      ),
+    });
+  };
+
+  const expectedDeleteStudentName = studentPendingDelete
+    ? `${studentPendingDelete.nombres.trim()} ${studentPendingDelete.apellidos.trim()}`.trim()
+    : '';
+  const isDeleteNameExactMatch =
+    Boolean(studentPendingDelete) &&
+    deleteConfirmNameInput.trim() === expectedDeleteStudentName;
+  const canConfirmDeleteStudent =
+    Boolean(studentPendingDelete) &&
+    deleteConfirmAcknowledged &&
+    isDeleteNameExactMatch;
+
+  const openDeleteStudentModal = (student: Estudiante) => {
+    setStudentPendingDelete(student);
+    setDeleteConfirmNameInput('');
+    setDeleteConfirmAcknowledged(false);
+  };
+
+  const closeDeleteStudentModal = () => {
+    setStudentPendingDelete(null);
+    setDeleteConfirmNameInput('');
+    setDeleteConfirmAcknowledged(false);
+  };
+
+  const handleConfirmDeleteStudent = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!studentPendingDelete || !canConfirmDeleteStudent) return;
+    const idToDelete = studentPendingDelete.id;
+    closeDeleteStudentModal();
+    onDeleteStudent(idToDelete);
+    if (selectedStudentId === idToDelete) {
+      setSelectedStudentId(null);
+    }
+  };
+
+  const handleDownloadStudentPdf = () => {
+    if (!selectedStudent || !selectedBoleta) return;
+    const savedName = downloadBoletaPdf(
+      activeTemplate,
+      plantel,
+      selectedStudent,
+      selectedBoleta
+    );
+    setShareFeedback(`PDF descargado: ${savedName}`);
+    setTimeout(() => setShareFeedback(null), 2600);
+  };
+
+  const openBatchDownloadModal = () => {
+    const initialScope: GradoEscolar | 'Todos' =
+      isAdmin || isMultiGradeTeacher
+        ? gradeFilter
+        : session.grado ?? availableGradosForUser[0] ?? '1er Grado';
+    setBatchDownloadScope(initialScope);
+    setBatchDownloadProgress(null);
+    setBatchDownloadFeedback(null);
+    setBatchDownloadOpen(true);
+  };
+
+  const batchTargetEntries = useMemo(() => {
+    const scopedStudentsList =
+      batchDownloadScope === 'Todos'
+        ? roleAccessibleStudents
+        : roleAccessibleStudents.filter((e) => e.grado === batchDownloadScope);
+
+    const list: Array<{ estudiante: Estudiante; boleta: BoletaInforme }> = [];
+    for (const est of scopedStudentsList) {
+      const bol = boletaByStudentId.get(est.id);
+      if (bol) {
+        list.push({ estudiante: est, boleta: bol });
+      }
+    }
+    return list;
+  }, [batchDownloadScope, roleAccessibleStudents, boletaByStudentId]);
+
+  const handleExecuteBatchDownload = async () => {
+    if (batchTargetEntries.length === 0 || batchDownloadBusy) return;
+    setBatchDownloadBusy(true);
+    setBatchDownloadProgress({ current: 0, total: batchTargetEntries.length });
+    setBatchDownloadFeedback(null);
+
+    const scopeLabel =
+      batchDownloadScope === 'Todos'
+        ? isAdmin
+          ? 'Todos_los_Grados'
+          : 'Todos_Mis_Niveles'
+        : batchDownloadScope;
+
+    try {
+      const savedFileName =
+        batchDownloadFormat === 'combined_pdf'
+          ? await downloadBatchBoletasCombinedPdf(
+              activeTemplate,
+              plantel,
+              batchTargetEntries,
+              scopeLabel,
+              (current, total) => setBatchDownloadProgress({ current, total })
+            )
+          : await downloadBatchBoletasZip(
+              activeTemplate,
+              plantel,
+              batchTargetEntries,
+              scopeLabel,
+              batchDownloadScope === 'Todos',
+              (current, total) => setBatchDownloadProgress({ current, total })
+            );
+
+      setBatchDownloadFeedback({
+        type: 'ok',
+        text: `Descarga lista (${batchTargetEntries.length} boleta(s)): ${savedFileName}`,
+      });
+    } catch (err) {
+      setBatchDownloadFeedback({
+        type: 'error',
+        text:
+          err instanceof Error
+            ? err.message
+            : 'No se pudieron generar los PDFs en lote.',
+      });
+    } finally {
+      setBatchDownloadBusy(false);
+    }
+  };
+
+  const handleShareStudentBoleta = async () => {
+    if (!selectedStudent || !selectedBoleta) return;
+    const fileName = buildBoletaPdfFilename(selectedStudent);
+    const pdfBlob = getBoletaPdfBlob(
+      activeTemplate,
+      plantel,
+      selectedStudent,
+      selectedBoleta
+    );
+    const pdfFile = new File([pdfBlob], fileName, { type: 'application/pdf' });
+
+    const nav = navigator as Navigator & {
+      canShare?: (data: ShareData) => boolean;
+    };
+
+    if (typeof nav.share === 'function' && nav.canShare?.({ files: [pdfFile] })) {
+      try {
+        await nav.share({
+          title: `Boleta - ${selectedStudent.nombres} ${selectedStudent.apellidos}`,
+          text: `${selectedBoleta.titulo} (${selectedStudent.grado})`,
+          files: [pdfFile],
+        });
+        setShareFeedback('Documento compartido.');
+        setTimeout(() => setShareFeedback(null), 2400);
+        return;
+      } catch {
+        // Fallback below if user cancels or browser restricts share inside iframe
+      }
+    }
+
+    // Fallback: download PDF and copy text summary to clipboard for easy sharing
+    downloadBoletaPdf(activeTemplate, plantel, selectedStudent, selectedBoleta);
+    const resumen = [
+      `${plantel.nombrePlantel}`,
+      `${selectedBoleta.titulo}`,
+      `Estudiante: ${selectedStudent.nombres} ${selectedStudent.apellidos} (${selectedStudent.grado})`,
+      `Representante: ${selectedStudent.representante}`,
+      `Docente: ${selectedBoleta.docenteNombre}`,
+      `Directora: ${plantel.nombreDirectora}`,
+      `Proyecto: ${selectedBoleta.proyectoAprendizaje}`,
+      'Indicadores:',
+      ...selectedBoleta.indicadores.map(
+        (i, idx) => `${idx + 1}. [${i.area}] ${i.descripcion} -> ${i.nivel}`
+      ),
+      `Recomendaciones: ${selectedBoleta.recomendaciones}`,
+    ].join('\n');
+
+    try {
+      await navigator.clipboard.writeText(resumen);
+      setShareFeedback('PDF descargado y resumen copiado para compartir.');
+    } catch {
+      setShareFeedback(`PDF descargado (${fileName}) listo para enviar.`);
+    }
+    setTimeout(() => setShareFeedback(null), 3000);
+  };
+
+  return (
+    <div className="flex-1 flex flex-col min-h-0 bg-slate-50 overflow-hidden">
+      {supabaseSyncError && (
+        <div
+          role="alert"
+          className="bg-red-50 border-b border-red-200 px-3 sm:px-6 py-2.5 flex flex-wrap items-center justify-between gap-2 shrink-0"
+        >
+          <div className="flex items-center gap-2 text-xs text-red-900 min-w-0">
+            <AlertTriangle className="w-4 h-4 text-red-600 shrink-0" />
+            <span className="font-medium truncate">
+              Error al guardar en Supabase: {supabaseSyncError}
+            </span>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            {onRetrySyncAllToSupabase && (
+              <button
+                type="button"
+                disabled={retryingSync}
+                onClick={async () => {
+                  setRetryingSync(true);
+                  try {
+                    await onRetrySyncAllToSupabase();
+                  } finally {
+                    setRetryingSync(false);
+                  }
+                }}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-semibold text-white bg-red-600 hover:bg-red-700 disabled:opacity-50 rounded-md cursor-pointer"
+              >
+                <RefreshCw
+                  className={`w-3.5 h-3.5 ${retryingSync ? 'animate-spin' : ''}`}
+                />
+                <span>{retryingSync ? 'Reintentando...' : 'Reintentar guardar'}</span>
+              </button>
+            )}
+            {onDismissSupabaseSyncError && (
+              <button
+                type="button"
+                onClick={onDismissSupabaseSyncError}
+                aria-label="Cerrar aviso de error"
+                className="p-1 text-red-600 hover:text-red-900 rounded cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Panel desplegable: Encabezado, Título, Proyecto de Aprendizaje y Fecha de Entrega (fuera de cada boleta) */}
+      {showBoletaHeaderEditor && (
+        <div className="bg-blue-50/60 border-b border-blue-200 px-3 sm:px-6 py-3 shrink-0 max-h-[60dvh] overflow-y-auto">
+          <form
+            onSubmit={handleSaveBoletaHeaderDefaults}
+            className="max-w-6xl space-y-3"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2 className="text-xs font-bold text-blue-950">
+                  Datos generales de las boletas (
+                  {isAdmin || isMultiGradeTeacher
+                    ? headerScopeGrado === 'Todos'
+                      ? isAdmin
+                        ? 'Todos los grados'
+                        : teacherScopeLabel
+                      : headerScopeGrado
+                    : session.grado}
+                  )
+                </h2>
+                <p className="text-[11px] text-blue-900/80">
+                  Define el título/enunciado, proyecto de aprendizaje y fecha de entrega una sola vez para aplicarlos a todas las boletas.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={onCloseBoletaHeaderEditor}
+                className="p-1 text-slate-500 hover:text-slate-800 rounded cursor-pointer"
+                title="Cerrar panel"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-end">
+              {(isAdmin || isMultiGradeTeacher) && (
+                <label className="sm:col-span-2 space-y-1">
+                  <span className="block text-[11px] font-semibold text-blue-950">
+                    Aplicar a grado / nivel
+                  </span>
+                  <select
+                    value={headerScopeGrado}
+                    onChange={(e) => {
+                      const nextScope = e.target.value as GradoEscolar | 'Todos';
+                      setHeaderScopeGrado(nextScope);
+                      const resolved = resolveHeaderDefaultsForScope(nextScope);
+                      setHeaderTituloInput(resolved.titulo);
+                      setHeaderProyectoInput(resolved.proyectoAprendizaje);
+                      setHeaderFechaInput(resolved.fechaEntrega);
+                    }}
+                    className="w-full px-2.5 py-1.5 text-xs bg-white border border-blue-200 rounded-md focus:outline-none focus:border-blue-700"
+                  >
+                    <option value="Todos">
+                      {isAdmin ? 'Todos los grados' : 'Todos mis niveles'}
+                    </option>
+                    {availableGradosForUser.map((g) => (
+                      <option key={g} value={g}>
+                        {g}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              )}
+
+              <label
+                className={`${
+                  isAdmin || isMultiGradeTeacher ? 'sm:col-span-4' : 'sm:col-span-5'
+                } space-y-1`}
+              >
+                <span className="block text-[11px] font-semibold text-blue-950">
+                  Título / Enunciado de la boleta
+                </span>
+                <AutoGrowTextarea
+                  disallowLineBreaks
+                  value={headerTituloInput}
+                  onValueChange={setHeaderTituloInput}
+                  placeholder="Ej. INFORME PEDAGÓGICO – EDUCACIÓN PRIMARIA"
+                  className="w-full px-2.5 py-1.5 text-xs font-medium bg-white border border-blue-200 rounded-md focus:outline-none focus:border-blue-700"
+                />
+              </label>
+
+              <label
+                className={`${
+                  isAdmin || isMultiGradeTeacher ? 'sm:col-span-3' : 'sm:col-span-4'
+                } space-y-1`}
+              >
+                <span className="block text-[11px] font-semibold text-blue-950">
+                  Proyecto de aprendizaje
+                </span>
+                <AutoGrowTextarea
+                  disallowLineBreaks
+                  value={headerProyectoInput}
+                  onValueChange={setHeaderProyectoInput}
+                  placeholder="Ej. La comunidad de amigos de Jesús..."
+                  className="w-full px-2.5 py-1.5 text-xs bg-white border border-blue-200 rounded-md focus:outline-none focus:border-blue-700"
+                />
+              </label>
+
+              <label className="sm:col-span-2 space-y-1">
+                <span className="block text-[11px] font-semibold text-blue-950">
+                  Fecha de entrega
+                </span>
+                <input
+                  type="text"
+                  value={headerFechaInput}
+                  onChange={(e) => setHeaderFechaInput(e.target.value)}
+                  placeholder="Ej. 12/12/2025"
+                  className="w-full px-2.5 py-1.5 text-xs bg-white border border-blue-200 rounded-md focus:outline-none focus:border-blue-700"
+                />
+              </label>
+
+              <div className="sm:col-span-1 flex justify-end">
+                <button
+                  type="submit"
+                  className="w-full sm:w-auto flex items-center justify-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-md whitespace-nowrap cursor-pointer"
+                >
+                  {headerSaved ? (
+                    <>
+                      <Check className="w-3.5 h-3.5" />
+                      <span>Aplicado</span>
+                    </>
+                  ) : (
+                    <span>Aplicar</span>
+                  )}
+                </button>
+              </div>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Panel desplegable: Mis datos de la maestra (para editar su nombre y aplicarlo en su grado) */}
+      {!isAdmin && showTeacherProfileEditor && (
+        <div className="bg-blue-50/60 border-b border-blue-200 px-3 sm:px-6 py-3 shrink-0 max-h-[60dvh] overflow-y-auto">
+          <form
+            onSubmit={handleSaveTeacherProfile}
+            className="max-w-5xl space-y-2.5"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-bold text-blue-950">
+                Mis datos de maestra ({teacherScopeLabel})
+              </span>
+              <button
+                type="button"
+                onClick={onCloseTeacherProfileEditor}
+                className="p-1 text-slate-500 hover:text-slate-800 rounded cursor-pointer"
+                title="Cerrar panel"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="flex flex-wrap items-end gap-3">
+              <label className="flex-1 min-w-[200px] space-y-1">
+                <span className="text-[11px] font-semibold text-blue-950">
+                  Nombre completo de la maestra ({teacherScopeLabel})
+                </span>
+                <input
+                  type="text"
+                  value={teacherNameInput}
+                  onChange={(e) => setTeacherNameInput(e.target.value)}
+                  className="w-full px-3 py-1.5 text-xs bg-white border border-blue-200 rounded-md focus:outline-none focus:border-blue-700"
+                  placeholder="Ej. María Pérez"
+                />
+              </label>
+
+              <label className="w-full sm:w-44 space-y-1">
+                <span className="text-[11px] font-medium text-slate-600">
+                  Usuario asignado
+                </span>
+                <input
+                  type="text"
+                  readOnly
+                  value={session.usuario}
+                  className="w-full px-3 py-1.5 text-xs font-mono-code bg-slate-100 text-slate-600 border border-slate-200 rounded-md"
+                />
+              </label>
+
+              <label className="w-full sm:w-64 space-y-1">
+                <span className="text-[11px] font-medium text-slate-600">
+                  Grado / Niveles asignados
+                </span>
+                <input
+                  type="text"
+                  readOnly
+                  value={teacherScopeLabel}
+                  className="w-full px-3 py-1.5 text-xs bg-slate-100 text-slate-600 border border-slate-200 rounded-md"
+                />
+              </label>
+
+              <button
+                type="submit"
+                className="w-full sm:w-auto flex items-center justify-center gap-1.5 px-4 py-1.5 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-md cursor-pointer"
+              >
+                {teacherProfileSaved ? (
+                  <>
+                    <Check className="w-3.5 h-3.5" />
+                    <span>Actualizado</span>
+                  </>
+                ) : (
+                  <span>Guardar y aplicar a mis boletas</span>
+                )}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Apartado dedicado: Agregar, editar y ordenar indicadores del grado */}
+      {activeSection === 'indicadores' ? (
+        <div className="flex-1 overflow-y-auto p-3 sm:p-6">
+          <datalist id="areas-indicadores-list">
+            {AREAS_SUGERIDAS.map((areaOpt) => (
+              <option key={areaOpt} value={areaOpt} />
+            ))}
+          </datalist>
+
+          <div className="max-w-4xl mx-auto space-y-5">
+            <div className="bg-white border border-slate-200 rounded-xl p-4 sm:p-5 flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h1 className="text-sm sm:text-base font-bold text-slate-900">
+                  Banco de indicadores · {activeBankGrado}
+                </h1>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Agrega y ordena aquí los indicadores del grado. Aparecerán automáticamente en todas las boletas de {activeBankGrado} para que solo marques el literal por alumno.
+                </p>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                {(isAdmin || isMultiGradeTeacher) && (
+                  <div className="flex flex-wrap items-center gap-0.5 p-0.5 bg-slate-100 rounded-lg">
+                    {availableGradosForUser.map((g) => (
+                      <button
+                        key={g}
+                        type="button"
+                        onClick={() => {
+                          handleSelectBankGrade(g, false);
+                          if (addIndTargetMode === 'single') {
+                            setAddIndTargetGrades([g]);
+                          }
+                          if (addIndFeedback) setAddIndFeedback(null);
+                        }}
+                        className={`px-2.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+                          bankGrade === g
+                            ? 'bg-white text-slate-900 shadow-xs'
+                            : 'text-slate-600 hover:text-slate-900'
+                        }`}
+                      >
+                        {g}
+                      </button>
+                    ))}
+                  </div>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => setActiveSection('boletas')}
+                  className="px-3 py-1.5 text-xs font-semibold text-blue-800 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-md whitespace-nowrap cursor-pointer"
+                >
+                  Ir a evaluar boletas
+                </button>
+              </div>
+            </div>
+
+            {/* Formulario dedicado para añadir indicadores */}
+            <form
+              onSubmit={handleAddBankIndicator}
+              className="bg-white border border-blue-200 rounded-xl p-4 sm:p-5 space-y-3"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h2 className="text-xs font-bold text-blue-950">
+                  {effectiveAddTargetGrades.length > 1
+                    ? `Añadir nuevo indicador a ${effectiveAddTargetGrades.length} grados`
+                    : `Añadir nuevo indicador a ${effectiveAddTargetGrades[0] ?? activeBankGrado}`}
+                </h2>
+                <span className="text-[11px] text-slate-500 tabular-nums">
+                  {activeGradeIndicators.length} en {activeBankGrado} ·{' '}
+                  {totalGradeBankIndicatorsCount} en total
+                </span>
+              </div>
+
+              {(isAdmin || isMultiGradeTeacher) && (
+                <div className="bg-slate-50 border border-slate-200 rounded-lg p-3 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <label className="flex flex-wrap items-center gap-2 text-xs font-semibold text-slate-800">
+                      <span>¿Para qué grado lo vas a añadir?</span>
+                      <select
+                        aria-label="Elegir grado para añadir el indicador"
+                        value={addIndTargetMode === 'multi' ? '__MULTI__' : activeBankGrado}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          if (addIndFeedback) setAddIndFeedback(null);
+                          if (val === '__MULTI__') {
+                            setAddIndTargetMode('multi');
+                            setAddIndTargetGrades((prev) =>
+                              prev.length > 0 ? prev : [activeBankGrado]
+                            );
+                          } else {
+                            const g = val as GradoEscolar;
+                            setAddIndTargetMode('single');
+                            handleSelectBankGrade(g, false);
+                            setAddIndTargetGrades([g]);
+                          }
+                        }}
+                        className="px-2.5 py-1.5 text-xs font-semibold bg-white border border-slate-300 rounded-md text-slate-900 focus:outline-none focus:border-blue-600 cursor-pointer"
+                      >
+                        {availableGradosForUser.map((g) => (
+                          <option key={g} value={g}>
+                            {g} ({(gradeIndicatorsBank[g] ?? []).length})
+                          </option>
+                        ))}
+                        <option value="__MULTI__">
+                          Elegir varios grados a la vez...
+                        </option>
+                      </select>
+                    </label>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (addIndFeedback) setAddIndFeedback(null);
+                        if (addIndTargetMode === 'single') {
+                          setAddIndTargetMode('multi');
+                          setAddIndTargetGrades([activeBankGrado]);
+                        } else {
+                          setAddIndTargetMode('single');
+                          setAddIndTargetGrades([activeBankGrado]);
+                        }
+                      }}
+                      className={`px-2.5 py-1 text-[11px] font-semibold rounded-md border transition-colors cursor-pointer ${
+                        addIndTargetMode === 'multi'
+                          ? 'bg-blue-700 text-white border-blue-700'
+                          : 'bg-white text-blue-800 border-blue-200 hover:bg-blue-50'
+                      }`}
+                    >
+                      {addIndTargetMode === 'multi'
+                        ? 'Volver a 1 solo grado'
+                        : 'Añadir a varios grados'}
+                    </button>
+                  </div>
+
+                  {addIndTargetMode === 'multi' && (
+                    <div className="space-y-2 pt-1 border-t border-slate-200">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-[11px] text-slate-600 font-medium">
+                          Marca los grados que recibirán este indicador ({addIndTargetGrades.length} seleccionados):
+                        </span>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {isAdmin && (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => setAddIndTargetGrades([...INICIAL_NIVELES])}
+                                className="px-2 py-0.5 text-[11px] font-medium bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 rounded cursor-pointer"
+                              >
+                                Solo Inicial
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setAddIndTargetGrades(
+                                    availableGradosForUser.filter((g) => !isInicialNivel(g))
+                                  )
+                                }
+                                className="px-2 py-0.5 text-[11px] font-medium bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 rounded cursor-pointer"
+                              >
+                                Solo Primaria
+                              </button>
+                            </>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => setAddIndTargetGrades([...availableGradosForUser])}
+                            className="px-2 py-0.5 text-[11px] font-medium bg-white hover:bg-slate-100 text-blue-800 border border-blue-200 rounded cursor-pointer"
+                          >
+                            Todos
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setAddIndTargetGrades([])}
+                            className="px-2 py-0.5 text-[11px] font-medium bg-white hover:bg-slate-100 text-slate-500 border border-slate-200 rounded cursor-pointer"
+                          >
+                            Limpiar
+                          </button>
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap gap-1.5">
+                        {availableGradosForUser.map((g) => {
+                          const checked = addIndTargetGrades.includes(g);
+                          return (
+                            <button
+                              key={g}
+                              type="button"
+                              aria-pressed={checked}
+                              onClick={() => toggleAddIndTargetGrade(g)}
+                              className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded-md border transition-colors cursor-pointer ${
+                                checked
+                                  ? 'bg-blue-700 text-white border-blue-700 shadow-2xs'
+                                  : 'bg-white text-slate-700 border-slate-200 hover:border-blue-300'
+                              }`}
+                            >
+                              <span
+                                className={`w-3.5 h-3.5 rounded-xs border flex items-center justify-center ${
+                                  checked
+                                    ? 'bg-white text-blue-700 border-white'
+                                    : 'border-slate-300 bg-white'
+                                }`}
+                              >
+                                {checked && <Check className="w-2.5 h-2.5 stroke-[3]" />}
+                              </span>
+                              <span>{g}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
+                <label className="sm:col-span-4 space-y-1">
+                  <span className="block text-[11px] font-semibold text-slate-700">
+                    Campo: Área de aprendizaje
+                  </span>
+                  <input
+                    type="text"
+                    list="areas-indicadores-list"
+                    value={newIndArea}
+                    onChange={(e) => setNewIndArea(e.target.value)}
+                    placeholder="Ej. Lenguaje"
+                    className="w-full px-2.5 py-2 text-xs font-medium bg-white border border-slate-200 rounded-md focus:outline-none focus:border-blue-600"
+                  />
+                </label>
+
+                <label className="sm:col-span-8 space-y-1">
+                  <span className="block text-[11px] font-semibold text-slate-700">
+                    Campo: Descripción del indicador
+                  </span>
+                  <AutoGrowTextarea
+                    disallowLineBreaks
+                    value={newIndDesc}
+                    onValueChange={(val) => {
+                      setNewIndDesc(val);
+                      if (addIndFeedback) setAddIndFeedback(null);
+                    }}
+                    placeholder={
+                      effectiveAddTargetGrades.length > 1
+                        ? `Escribe el indicador para añadir a ${effectiveAddTargetGrades.length} grados...`
+                        : `Escribe el indicador que deseas agregar a ${effectiveAddTargetGrades[0] ?? activeBankGrado}...`
+                    }
+                    className="w-full px-2.5 py-2 text-xs bg-white border border-slate-200 rounded-md focus:outline-none focus:border-blue-600"
+                  />
+                </label>
+              </div>
+
+              <div className="flex flex-wrap items-end justify-between gap-3 pt-1">
+                <div className="space-y-1.5">
+                  <span className="block text-[11px] font-semibold text-slate-700">
+                    Viñeta de marca en la boleta (tipo Word)
+                  </span>
+                  <IndicadorVinetaSelector
+                    value={newIndVineta}
+                    onChange={setNewIndVineta}
+                    ariaLabel="Viñeta para el nuevo indicador"
+                  />
+                </div>
+
+                <button
+                  type="submit"
+                  disabled={!newIndDesc.trim() || effectiveAddTargetGrades.length === 0}
+                  className="w-full sm:w-auto flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 disabled:opacity-45 rounded-lg cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>
+                    {effectiveAddTargetGrades.length === 0
+                      ? 'Selecciona al menos un grado'
+                      : effectiveAddTargetGrades.length === 1
+                        ? `Agregar indicador a ${effectiveAddTargetGrades[0]}`
+                        : `Agregar indicador a ${effectiveAddTargetGrades.length} grados`}
+                  </span>
+                </button>
+              </div>
+
+              {addIndFeedback && (
+                <div className="flex items-center gap-2 p-2.5 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-900 text-xs font-medium">
+                  <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                  <span>{addIndFeedback}</span>
+                </div>
+              )}
+            </form>
+
+            {/* Lista de indicadores del grado con arrastrar y soltar */}
+            <div className="bg-white border border-slate-200 rounded-xl p-4 sm:p-5 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h2 className="text-xs font-bold text-slate-900">
+                      Indicadores configurados ({activeGradeIndicators.length})
+                    </h2>
+                    {bankHeaderFeedback && (
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-semibold text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-md">
+                        <CheckCircle2 className="w-3 h-3 text-emerald-600" />
+                        <span>{bankHeaderFeedback}</span>
+                      </span>
+                    )}
+                  </div>
+                  <span className="text-[11px] text-slate-500">
+                    Arrastra desde el icono lateral o usa las flechas para ordenar
+                  </span>
+                </div>
+
+                {activeGradeIndicators.length > 0 && (() => {
+                  const firstVineta = normalizeIndicadorVineta(
+                    activeGradeIndicators[0]?.vineta
+                  );
+                  const allSameVineta = activeGradeIndicators.every(
+                    (it) => normalizeIndicadorVineta(it.vineta) === firstVineta
+                  );
+                  return (
+                    <div className="flex flex-wrap items-center gap-2 bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-1.5">
+                      <span className="text-[11px] font-semibold text-slate-700 whitespace-nowrap">
+                        Aplicar viñeta a todos:
+                      </span>
+                      <IndicadorVinetaSelector
+                        size="sm"
+                        value={allSameVineta ? firstVineta : null}
+                        onChange={(v) => void handleApplyVinetaToAllGradeIndicators(v)}
+                        ariaLabel="Aplicar viñeta a todos los indicadores del grado"
+                      />
+                    </div>
+                  );
+                })()}
+              </div>
+
+              {activeGradeIndicators.length === 0 ? (
+                <div className="p-6 border border-dashed border-slate-200 rounded-lg text-center text-xs text-slate-500">
+                  Aún no hay indicadores en {activeBankGrado}. Añade el primero usando el formulario de arriba.
+                </div>
+              ) : (
+                <div className="space-y-2.5">
+                  {activeGradeIndicators.map((item, idx) => {
+                    const isDropTarget =
+                      dragOverIndIndex === idx && draggingIndIndex !== idx;
+                    const draft = editingIndDrafts[item.id];
+                    const currentArea = draft ? draft.area : item.area;
+                    const currentDesc = draft ? draft.descripcion : item.descripcion;
+                    const currentVineta = draft
+                      ? draft.vineta
+                      : normalizeIndicadorVineta(item.vineta);
+                    const isDirty = Boolean(draft);
+                    const isSavingThis = savingIndId === item.id;
+                    const rowFeedback = indSaveFeedback[item.id];
+                    return (
+                      <div
+                        key={item.id}
+                        draggable={!isDirty}
+                        onDragStart={(e) => {
+                          if (isDirty) return;
+                          setDraggingIndIndex(idx);
+                          e.dataTransfer.effectAllowed = 'move';
+                          e.dataTransfer.setData('text/plain', String(idx));
+                        }}
+                        onDragOver={(e) => {
+                          e.preventDefault();
+                          e.dataTransfer.dropEffect = 'move';
+                          if (dragOverIndIndex !== idx) {
+                            setDragOverIndIndex(idx);
+                          }
+                        }}
+                        onDrop={(e) => {
+                          e.preventDefault();
+                          const fromIdx = draggingIndIndex;
+                          setDraggingIndIndex(null);
+                          setDragOverIndIndex(null);
+                          if (fromIdx !== null) {
+                            void reorderBankIndicators(fromIdx, idx);
+                          }
+                        }}
+                        onDragEnd={() => {
+                          setDraggingIndIndex(null);
+                          setDragOverIndIndex(null);
+                        }}
+                        className={`p-3.5 border rounded-xl space-y-2.5 transition-all focus-within:border-blue-600 ${
+                          isDropTarget
+                            ? 'border-blue-600 bg-blue-50/50'
+                            : draggingIndIndex === idx
+                              ? 'border-slate-300 bg-slate-100 opacity-65'
+                              : isDirty
+                                ? 'border-blue-400 bg-blue-50/20'
+                                : rowFeedback?.type === 'ok'
+                                  ? 'border-emerald-300 bg-emerald-50/20'
+                                  : 'border-slate-200 bg-white'
+                        }`}
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-100">
+                          <div className="flex flex-wrap items-center gap-2 min-w-0">
+                            <span
+                              title="Arrastrar para reordenar"
+                              className="text-slate-400 hover:text-slate-700 cursor-grab active:cursor-grabbing shrink-0 p-1 -ml-1"
+                            >
+                              <GripVertical className="w-4 h-4" />
+                            </span>
+                            <span className="text-xs font-bold text-slate-900 tabular-nums">
+                              Indicador #{idx + 1}
+                            </span>
+                            <span className="text-[11px] text-slate-500 truncate">
+                              · {currentArea || 'Sin área'}
+                            </span>
+                            {isDirty && (
+                              <span className="inline-flex items-center px-2 py-0.5 text-[10px] font-semibold text-amber-800 bg-amber-50 border border-amber-200 rounded">
+                                Cambios sin guardar
+                              </span>
+                            )}
+                            {!isDirty && rowFeedback?.type === 'ok' && (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 text-[10px] font-semibold text-emerald-800 bg-emerald-50 border border-emerald-200 rounded">
+                                <CheckCircle2 className="w-3 h-3 text-emerald-600" />
+                                <span>{rowFeedback.text}</span>
+                              </span>
+                            )}
+                          </div>
+
+                          <div className="flex items-center gap-1 shrink-0">
+                            {isDirty && (
+                              <>
+                                <button
+                                  type="button"
+                                  disabled={isSavingThis}
+                                  onClick={() => handleDiscardIndicatorEdit(item.id)}
+                                  className="px-2 py-1 text-[11px] font-medium text-slate-600 hover:text-slate-900 bg-white border border-slate-200 hover:bg-slate-50 rounded-md cursor-pointer disabled:opacity-50"
+                                >
+                                  Cancelar
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={isSavingThis || !currentDesc.trim()}
+                                  onClick={() => void handleCommitIndicatorEdit(item)}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-md cursor-pointer disabled:opacity-50"
+                                >
+                                  <Save className="w-3 h-3" />
+                                  <span>{isSavingThis ? 'Guardando...' : 'Guardar cambios'}</span>
+                                </button>
+                              </>
+                            )}
+                            <button
+                              type="button"
+                              disabled={idx === 0}
+                              onClick={() => void reorderBankIndicators(idx, idx - 1)}
+                              title="Subir indicador"
+                              className="p-2 sm:p-1 text-slate-500 hover:text-slate-800 disabled:opacity-30 cursor-pointer"
+                            >
+                              <ArrowUp className="w-4 h-4 sm:w-3.5 sm:h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              disabled={idx === activeGradeIndicators.length - 1}
+                              onClick={() => void reorderBankIndicators(idx, idx + 1)}
+                              title="Bajar indicador"
+                              className="p-2 sm:p-1 text-slate-500 hover:text-slate-800 disabled:opacity-30 cursor-pointer"
+                            >
+                              <ArrowDown className="w-4 h-4 sm:w-3.5 sm:h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => openDeleteIndicatorModal(item)}
+                              title="Eliminar indicador de este grado"
+                              className="p-2 sm:p-1 text-slate-400 hover:text-red-600 cursor-pointer"
+                            >
+                              <Trash2 className="w-4 h-4 sm:w-3.5 sm:h-3.5" />
+                            </button>
+                          </div>
+                        </div>
+
+                        <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
+                          <label className="sm:col-span-4 space-y-1">
+                            <span className="block text-[11px] font-medium text-slate-600">
+                              Área (Indicador #{idx + 1})
+                            </span>
+                            <input
+                              type="text"
+                              list="areas-indicadores-list"
+                              value={currentArea}
+                              onChange={(e) =>
+                                handleStageIndicatorEdit(item, {
+                                  area: e.target.value,
+                                })
+                              }
+                              className="w-full px-2.5 py-1.5 text-xs font-semibold bg-slate-50 border border-slate-200 rounded-md focus:outline-none focus:border-blue-600"
+                            />
+                          </label>
+
+                          <label className="sm:col-span-8 space-y-1">
+                            <span className="block text-[11px] font-medium text-slate-600">
+                              Descripción del indicador #{idx + 1}
+                            </span>
+                            <AutoGrowTextarea
+                              disallowLineBreaks
+                              value={currentDesc}
+                              onValueChange={(val) =>
+                                handleStageIndicatorEdit(item, {
+                                  descripcion: val,
+                                })
+                              }
+                              className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-200 rounded-md focus:outline-none focus:border-blue-600"
+                            />
+                          </label>
+                        </div>
+
+                        <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="text-[11px] font-medium text-slate-600">
+                              Viñeta al marcar literal:
+                            </span>
+                            <IndicadorVinetaSelector
+                              size="sm"
+                              value={currentVineta}
+                              onChange={(vineta) => {
+                                if (isDirty) {
+                                  handleStageIndicatorEdit(item, { vineta });
+                                } else {
+                                  void handleCommitIndicatorEdit(item, { vineta });
+                                }
+                              }}
+                              ariaLabel={`Viñeta del indicador ${idx + 1}`}
+                            />
+                          </div>
+
+                          {rowFeedback?.type === 'error' && (
+                            <span className="text-[11px] font-medium text-red-700">
+                              {rowFeedback.text}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      ) : isAdmin && activeSection === 'plantel_maestras' ? (
+        <div className="flex-1 overflow-y-auto p-3 sm:p-6">
+          <div className="max-w-5xl mx-auto flex flex-col gap-5">
+            {/* Datos generales del plantel (Directora compartida) */}
+            <div className="bg-white border border-slate-200 rounded-xl p-4 sm:p-5 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h2 className="text-sm font-bold text-slate-900">
+                    Dirección General del Plantel
+                  </h2>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    Este nombre y cargo se aplican automáticamente en las boletas de todos los grados.
+                  </p>
+                </div>
+              </div>
+
+              <div className="space-y-3">
+                <div className="grid grid-cols-1 md:grid-cols-12 gap-3">
+                  <label className="md:col-span-5 block space-y-1">
+                    <span className="text-xs font-medium text-slate-700">
+                      Nombre del plantel
+                    </span>
+                    <input
+                      type="text"
+                      value={plantel.nombrePlantel}
+                      onChange={(e) =>
+                        onUpdatePlantel({ nombrePlantel: e.target.value })
+                      }
+                      className="w-full px-3 py-2 text-xs border border-slate-200 rounded-lg focus:outline-none focus:border-blue-700"
+                    />
+                  </label>
+
+                  <label className="md:col-span-2 block space-y-1">
+                    <span className="text-xs font-medium text-slate-700">
+                      Código DEA
+                    </span>
+                    <input
+                      type="text"
+                      value={plantel.codigoPlantel ?? ''}
+                      onChange={(e) =>
+                        onUpdatePlantel({ codigoPlantel: e.target.value })
+                      }
+                      placeholder="PD-00130705"
+                      className="w-full px-3 py-2 text-xs font-mono-code border border-slate-200 rounded-lg focus:outline-none focus:border-blue-700"
+                    />
+                  </label>
+
+                  <label className="md:col-span-5 block space-y-1">
+                    <span className="text-xs font-medium text-slate-700">
+                      Nombre y título de la Directora
+                    </span>
+                    <input
+                      type="text"
+                      value={plantel.nombreDirectora}
+                      onChange={(e) =>
+                        onUpdatePlantel({ nombreDirectora: e.target.value })
+                      }
+                      className="w-full px-3 py-2 text-xs border border-slate-200 rounded-lg focus:outline-none focus:border-blue-700"
+                    />
+                  </label>
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-end">
+                  <label className="md:col-span-4 block space-y-1">
+                    <span className="text-xs font-medium text-slate-700">Cargo</span>
+                    <input
+                      type="text"
+                      value={plantel.cargoDirectora}
+                      onChange={(e) =>
+                        onUpdatePlantel({ cargoDirectora: e.target.value })
+                      }
+                      className="w-full px-3 py-2 text-xs border border-slate-200 rounded-lg focus:outline-none focus:border-blue-700"
+                    />
+                  </label>
+
+                  <label className="md:col-span-5 block space-y-1">
+                    <span className="text-xs font-medium text-slate-700">
+                      Lapso y año escolar
+                    </span>
+                    <input
+                      type="text"
+                      value={plantel.anioEscolar}
+                      onChange={(e) =>
+                        onUpdatePlantel({ anioEscolar: e.target.value })
+                      }
+                      placeholder="1er LAPSO, AÑO ESCOLAR 2025-2026"
+                      className="w-full px-3 py-2 text-xs border border-slate-200 rounded-lg focus:outline-none focus:border-blue-700"
+                    />
+                  </label>
+
+                  <div className="md:col-span-3">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onUpdatePlantel({ updatedAt: new Date().toISOString() });
+                        setPlantelSaved(true);
+                        setTimeout(() => setPlantelSaved(false), 1800);
+                      }}
+                      className="w-full flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-lg cursor-pointer"
+                    >
+                      {plantelSaved ? (
+                        <>
+                          <Check className="w-3.5 h-3.5" />
+                          <span>Datos actualizados</span>
+                        </>
+                      ) : (
+                        <span>Aplicar a todas las boletas</span>
+                      )}
+                    </button>
+                  </div>
+                </div>
+
+                {/* Usuario de acceso del Administrador */}
+                {(onSaveAdminUsername || onVerifyAdminInDb) && (
+                  <div className="pt-3 border-t border-slate-100 space-y-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <h3 className="text-xs font-bold text-slate-900">
+                          Usuario de acceso del Administrador
+                        </h3>
+                        <p className="text-[11px] text-slate-500">
+                          Define con qué usuario inicias sesión como Administrador. Se almacena en{' '}
+                          <span className="font-mono-code text-slate-700">
+                            configuracion_plantel.usuario_admin
+                          </span>
+                          .
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-end gap-2">
+                      <label className="flex-1 min-w-[200px] max-w-xs block space-y-1">
+                        <span className="text-[11px] font-medium text-slate-700">
+                          Usuario administrador actual
+                        </span>
+                        <div className="relative">
+                          <input
+                            type={showAdminUsuario ? 'text' : 'password'}
+                            value={adminUserInput}
+                            onChange={(e) => {
+                              setAdminUserInput(e.target.value);
+                              if (adminUserFeedback) setAdminUserFeedback(null);
+                            }}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') {
+                                e.preventDefault();
+                                void handleSaveAdminUserForm();
+                              }
+                            }}
+                            autoComplete="off"
+                            placeholder="*********"
+                            className="w-full pl-3 pr-9 py-2 text-xs font-mono-code border border-slate-200 rounded-lg focus:outline-none focus:border-blue-700"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => setShowAdminUsuario((v) => !v)}
+                            aria-label={
+                              showAdminUsuario
+                                ? 'Ocultar usuario administrador'
+                                : 'Mostrar usuario administrador'
+                            }
+                            title={
+                              showAdminUsuario
+                                ? 'Ocultar usuario'
+                                : 'Ver usuario'
+                            }
+                            className="absolute inset-y-0 right-0 flex items-center px-2.5 text-slate-500 hover:text-slate-800 cursor-pointer"
+                          >
+                            {showAdminUsuario ? (
+                              <EyeOff className="w-4 h-4" />
+                            ) : (
+                              <Eye className="w-4 h-4" />
+                            )}
+                          </button>
+                        </div>
+                      </label>
+
+                      {onSaveAdminUsername && (
+                        <button
+                          type="button"
+                          disabled={adminUserSaving || adminUserVerifying}
+                          onClick={() => void handleSaveAdminUserForm()}
+                          className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-lg cursor-pointer disabled:opacity-50"
+                        >
+                          <Save className="w-3.5 h-3.5" />
+                          <span>
+                            {adminUserSaving ? 'Guardando...' : 'Guardar usuario admin'}
+                          </span>
+                        </button>
+                      )}
+
+                      {onVerifyAdminInDb && (
+                        <button
+                          type="button"
+                          disabled={adminUserSaving || adminUserVerifying}
+                          onClick={() => void handleVerifyAdminUserInDb()}
+                          className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-blue-800 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-lg cursor-pointer disabled:opacity-50"
+                        >
+                          <RefreshCw
+                            className={`w-3.5 h-3.5 ${adminUserVerifying ? 'animate-spin' : ''}`}
+                          />
+                          <span>
+                            {adminUserVerifying ? 'Verificando...' : 'Verificar en BD'}
+                          </span>
+                        </button>
+                      )}
+                    </div>
+
+                    {showAdminUsuario &&
+                      adminUserInput.trim() &&
+                      normalizeAdminUsername(adminUserInput) !== adminUserInput.trim() && (
+                        <p className="text-[11px] text-slate-500">
+                          Se guardará normalizado como:{' '}
+                          <strong className="font-mono-code text-slate-800">
+                            {normalizeAdminUsername(adminUserInput) || '—'}
+                          </strong>
+                        </p>
+                      )}
+
+                    {adminUserFeedback && (
+                      <div
+                        className={`p-3 rounded-lg border text-xs space-y-2 ${
+                          adminUserFeedback.type === 'ok'
+                            ? 'bg-emerald-50 border-emerald-200 text-emerald-950'
+                            : adminUserFeedback.type === 'warn'
+                              ? 'bg-amber-50 border-amber-200 text-amber-950'
+                              : 'bg-red-50 border-red-200 text-red-950'
+                        }`}
+                      >
+                        <div className="flex items-start gap-2">
+                          {adminUserFeedback.type === 'ok' ? (
+                            <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0 mt-0.5" />
+                          ) : (
+                            <AlertTriangle
+                              className={`w-4 h-4 shrink-0 mt-0.5 ${
+                                adminUserFeedback.type === 'warn'
+                                  ? 'text-amber-700'
+                                  : 'text-red-700'
+                              }`}
+                            />
+                          )}
+                          <span>{adminUserFeedback.text}</span>
+                        </div>
+
+                        {adminUserFeedback.missingColumn && (
+                          <div className="space-y-2 pl-6">
+                            <p className="text-[11px] text-red-900">
+                              Ejecuta esta consulta en el <strong>SQL Editor</strong> de Supabase para crear la columna y luego vuelve a verificar:
+                            </p>
+                            <pre className="p-2.5 rounded-md bg-slate-950 text-slate-100 text-[11px] font-mono-code overflow-x-auto whitespace-pre">
+                              <code>{SUPABASE_MIGRATION_ADMIN_USER_SQL}</code>
+                            </pre>
+                            <div className="flex flex-wrap items-center gap-2">
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  try {
+                                    await navigator.clipboard.writeText(
+                                      SUPABASE_MIGRATION_ADMIN_USER_SQL
+                                    );
+                                    setCopiedAdminSql(true);
+                                    setTimeout(() => setCopiedAdminSql(false), 2200);
+                                  } catch {
+                                    // Clipboard fallback
+                                  }
+                                }}
+                                className="inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-semibold bg-white border border-red-300 rounded text-red-900 hover:bg-red-100 cursor-pointer"
+                              >
+                                {copiedAdminSql ? (
+                                  <Check className="w-3 h-3 text-emerald-700" />
+                                ) : (
+                                  <Copy className="w-3 h-3" />
+                                )}
+                                <span>
+                                  {copiedAdminSql ? 'SQL copiado' : 'Copiar SQL'}
+                                </span>
+                              </button>
+                              {onSaveAdminUsername && (
+                                <button
+                                  type="button"
+                                  disabled={adminUserSaving || adminUserVerifying}
+                                  onClick={() => void handleSaveAdminUserForm()}
+                                  className="inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-semibold text-white bg-red-700 hover:bg-red-800 rounded cursor-pointer disabled:opacity-50"
+                                >
+                                  <RefreshCw className="w-3 h-3" />
+                                  <span>Guardar y verificar nuevamente</span>
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {/* Gestión de maestras por grado */}
+            <div className="bg-white border border-slate-200 rounded-xl p-4 sm:p-5 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Users className="w-4 h-4 text-blue-700" />
+                  <h2 className="text-sm font-bold text-slate-900">
+                    Maestras asignadas por grado ({maestras.length})
+                  </h2>
+                </div>
+                {onVerifyAndRepairTeachersInDb && (
+                  <button
+                    type="button"
+                    disabled={dbRepairBusy}
+                    onClick={handleRunTeacherDbAuditRepair}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-[11px] font-semibold text-blue-800 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-md cursor-pointer disabled:opacity-50"
+                  >
+                    <RefreshCw
+                      className={`w-3.5 h-3.5 ${dbRepairBusy ? 'animate-spin' : ''}`}
+                    />
+                    <span>
+                      {dbRepairBusy
+                        ? 'Verificando BBDD...'
+                        : 'Verificar accesos en BBDD'}
+                    </span>
+                  </button>
+                )}
+              </div>
+
+              {/* Auditoría automática de accesos de maestras en la BBDD */}
+              <div
+                className={`rounded-lg border p-3 text-xs space-y-2 ${
+                  teacherDbAudit.hasIssues
+                    ? 'bg-amber-50/80 border-amber-300 text-amber-950'
+                    : 'bg-emerald-50/70 border-emerald-200 text-emerald-950'
+                }`}
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 font-semibold">
+                    {teacherDbAudit.hasIssues ? (
+                      <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0" />
+                    ) : (
+                      <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0" />
+                    )}
+                    <span>
+                      {teacherDbAudit.hasIssues
+                        ? 'Se detectaron maestras o grados sin acceso activo completo en la BBDD'
+                        : `Acceso verificado: ${teacherDbAudit.validActiveCount} maestra(s) con usuario activo válido`}
+                    </span>
+                  </div>
+                </div>
+
+                {teacherDbAudit.hasIssues && (
+                  <ul className="space-y-1 text-[11px] text-amber-900 pl-6 list-disc">
+                    {teacherDbAudit.maestrasWithoutUser.length > 0 && (
+                      <li>
+                        {teacherDbAudit.maestrasWithoutUser.length} maestra(s) sin usuario asignado:{' '}
+                        <strong>
+                          {teacherDbAudit.maestrasWithoutUser
+                            .map((m) => `${m.nombre} (${m.grado})`)
+                            .join(', ')}
+                        </strong>
+                      </li>
+                    )}
+                    {teacherDbAudit.maestrasWithDuplicateOrReservedUser.length > 0 && (
+                      <li>
+                        Usuario repetido o reservado en:{' '}
+                        <strong>
+                          {teacherDbAudit.maestrasWithDuplicateOrReservedUser
+                            .map((m) => `${m.nombre} [${m.usuario}]`)
+                            .join(', ')}
+                        </strong>
+                      </li>
+                    )}
+                    {teacherDbAudit.inactiveMaestras.length > 0 && (
+                      <li>
+                        Cuentas inactivas sin acceso:{' '}
+                        <strong>
+                          {teacherDbAudit.inactiveMaestras
+                            .map((m) => `${m.nombre} (${m.usuario || 'sin usuario'})`)
+                            .join(', ')}
+                        </strong>
+                      </li>
+                    )}
+                    {teacherDbAudit.boletaTeachersWithoutAccount.length > 0 && (
+                      <li>
+                        Docentes en boletas/grados sin cuenta de usuario registrada:{' '}
+                        <strong>
+                          {teacherDbAudit.boletaTeachersWithoutAccount
+                            .map(
+                              (b) =>
+                                `${b.docenteNombre} (${isInicialNivel(b.grado) ? 'Educación Inicial' : b.grado})`
+                            )
+                            .join(', ')}
+                        </strong>
+                      </li>
+                    )}
+                  </ul>
+                )}
+
+                {teacherDbAudit.hasIssues && onVerifyAndRepairTeachersInDb && (
+                  <div className="pt-1">
+                    <button
+                      type="button"
+                      disabled={dbRepairBusy}
+                      onClick={handleRunTeacherDbAuditRepair}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-[11px] font-semibold text-white bg-amber-700 hover:bg-amber-800 rounded-md cursor-pointer disabled:opacity-50"
+                    >
+                      <Wrench className="w-3.5 h-3.5" />
+                      <span>Crear usuarios faltantes y reparar accesos en BBDD</span>
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              {dbAuditFeedback && (
+                <div
+                  className={`p-2.5 rounded-lg border text-xs ${
+                    dbAuditFeedback.type === 'ok'
+                      ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                      : 'bg-red-50 border-red-200 text-red-900'
+                  }`}
+                >
+                  {dbAuditFeedback.text}
+                </div>
+              )}
+
+              <div className="divide-y divide-slate-100 border border-slate-200 rounded-lg overflow-hidden">
+                {maestras.map((m) => {
+                  const mGrados = getMaestraGrados(m);
+                  const isInicialShared =
+                    mGrados.length > 1 && mGrados.every((g) => isInicialNivel(g));
+                  const draftUsuario = editingUsuarioById[m.id] ?? m.usuario;
+                  const userDirty =
+                    normalizeTeacherUsername(draftUsuario) !==
+                    normalizeTeacherUsername(m.usuario);
+                  const userCheck = validateTeacherUsername(
+                    m.usuario,
+                    maestras,
+                    m.id,
+                    currentAdminUsuario
+                  );
+                  const hasValidAccess = m.activa && userCheck.valid;
+                  const rowFb = rowUserFeedback[m.id];
+
+                  return (
+                    <div
+                      key={m.id}
+                      className="p-3 space-y-2 bg-white"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-3">
+                        <div className="flex-1 min-w-[180px]">
+                          <input
+                            type="text"
+                            value={m.nombre}
+                            onChange={(e) =>
+                              void onSaveMaestra({ ...m, nombre: e.target.value })
+                            }
+                            className="text-xs font-semibold text-slate-900 bg-transparent border-b border-transparent hover:border-slate-200 focus:border-blue-600 focus:outline-none w-full"
+                          />
+                          <div className="text-[11px] text-slate-500 mt-0.5 flex flex-wrap items-center gap-2">
+                            <span className={isInicialShared ? 'text-blue-700 font-medium' : ''}>
+                              {isInicialShared
+                                ? 'Compartida: 1er, 2do y 3er Nivel (Inicial)'
+                                : m.grado}
+                            </span>
+                            <span aria-hidden="true">·</span>
+                            <span
+                              className={
+                                hasValidAccess
+                                  ? 'text-emerald-700 font-medium'
+                                  : 'text-amber-700 font-semibold'
+                              }
+                            >
+                              {hasValidAccess
+                                ? 'Acceso docente habilitado'
+                                : !m.activa
+                                  ? 'Sin acceso (cuenta inactiva)'
+                                  : 'Sin usuario válido'}
+                            </span>
+                          </div>
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-2">
+                          <select
+                            value={m.grado}
+                            onChange={(e) => {
+                              const nextGrado = e.target.value as GradoEscolar;
+                              void onSaveMaestra({
+                                ...m,
+                                grado: nextGrado,
+                                grados: isInicialNivel(nextGrado)
+                                  ? [...INICIAL_NIVELES]
+                                  : [nextGrado],
+                              });
+                            }}
+                            className="px-2 py-1 text-xs border border-slate-200 rounded-md bg-white cursor-pointer"
+                          >
+                            {GRADOS_ESCOLARES.map((g) => (
+                              <option key={g} value={g}>
+                                {g}
+                              </option>
+                            ))}
+                          </select>
+
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void onSaveMaestra({ ...m, activa: !m.activa })
+                            }
+                            className={`px-2.5 py-1 text-[11px] font-medium rounded-md border cursor-pointer ${
+                              m.activa
+                                ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                                : 'bg-slate-100 border-slate-200 text-slate-500'
+                            }`}
+                          >
+                            {m.activa ? 'Activa' : 'Inactiva'}
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => onDeleteMaestra(m.id)}
+                            title="Eliminar maestra"
+                            className="p-1.5 text-slate-400 hover:text-red-600 rounded cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2 pt-1">
+                        <label className="flex items-center gap-1.5 text-[11px] text-slate-600">
+                          <span className="font-medium shrink-0">Usuario:</span>
+                          <input
+                            type="text"
+                            value={draftUsuario}
+                            onChange={(e) =>
+                              setEditingUsuarioById((prev) => ({
+                                ...prev,
+                                [m.id]: e.target.value,
+                              }))
+                            }
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') {
+                                e.preventDefault();
+                                void handleSaveExistingTeacherUsuario(m);
+                              }
+                            }}
+                            placeholder="usuario"
+                            className="w-40 px-2 py-1 text-xs font-mono-code bg-slate-50 border border-slate-200 rounded-md focus:bg-white focus:outline-none focus:border-blue-600"
+                          />
+                        </label>
+                        {userDirty && (
+                          <button
+                            type="button"
+                            onClick={() => void handleSaveExistingTeacherUsuario(m)}
+                            className="px-2.5 py-1 text-[11px] font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-md cursor-pointer"
+                          >
+                            Guardar usuario
+                          </button>
+                        )}
+                        {rowFb && (
+                          <span
+                            className={`text-[11px] font-medium ${
+                              rowFb.type === 'ok'
+                                ? 'text-emerald-700'
+                                : 'text-red-600'
+                            }`}
+                          >
+                            {rowFb.text}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+
+              {/* Registrar nueva maestra con creación obligatoria de usuario */}
+              <form
+                onSubmit={handleAddTeacher}
+                className="pt-3 border-t border-slate-100 space-y-2.5"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <h3 className="text-xs font-bold text-slate-900 flex items-center gap-1.5">
+                    <UserPlus className="w-3.5 h-3.5 text-blue-700" />
+                    <span>Registrar nueva maestra y crear su usuario de acceso</span>
+                  </h3>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-end">
+                  <label className="sm:col-span-5 space-y-1">
+                    <span className="block text-[11px] font-medium text-slate-700">
+                      Nombre completo
+                    </span>
+                    <input
+                      type="text"
+                      value={newMaestraNombre}
+                      onChange={(e) => {
+                        const nextName = e.target.value;
+                        setNewMaestraNombre(nextName);
+                        if (!newMaestraUsuarioTouched) {
+                          setNewMaestraUsuario(
+                            nextName.trim()
+                              ? suggestUniqueTeacherUsername(
+                                  nextName,
+                                  newMaestraGrado,
+                                  maestras,
+                                  undefined,
+                                  currentAdminUsuario
+                                )
+                              : ''
+                          );
+                        }
+                        if (teacherFormFeedback) setTeacherFormFeedback(null);
+                      }}
+                      placeholder="Ej. María Pérez"
+                      className="w-full px-2.5 py-1.5 text-xs border border-slate-200 rounded-md focus:outline-none focus:border-blue-600"
+                    />
+                  </label>
+
+                  <label className="sm:col-span-3 space-y-1">
+                    <span className="block text-[11px] font-medium text-slate-700">
+                      Grado / Nivel
+                    </span>
+                    <select
+                      value={newMaestraGrado}
+                      onChange={(e) => {
+                        const nextGrado = e.target.value as GradoEscolar;
+                        setNewMaestraGrado(nextGrado);
+                        if (!newMaestraUsuarioTouched && newMaestraNombre.trim()) {
+                          setNewMaestraUsuario(
+                            suggestUniqueTeacherUsername(
+                              newMaestraNombre,
+                              nextGrado,
+                              maestras,
+                              undefined,
+                              currentAdminUsuario
+                            )
+                          );
+                        }
+                      }}
+                      className="w-full px-2 py-1.5 text-xs border border-slate-200 rounded-md bg-white"
+                    >
+                      {GRADOS_ESCOLARES.map((g) => (
+                        <option key={g} value={g}>
+                          {g}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+
+                  <label className="sm:col-span-4 space-y-1">
+                    <span className="block text-[11px] font-medium text-slate-700">
+                      Usuario de acceso
+                    </span>
+                    <div className="flex gap-1.5">
+                      <input
+                        type="text"
+                        value={newMaestraUsuario}
+                        onChange={(e) => {
+                          setNewMaestraUsuarioTouched(true);
+                          setNewMaestraUsuario(e.target.value);
+                          if (teacherFormFeedback) setTeacherFormFeedback(null);
+                        }}
+                        placeholder="ej. maria.perez"
+                        className="w-full min-w-0 px-2.5 py-1.5 text-xs font-mono-code border border-slate-200 rounded-md focus:outline-none focus:border-blue-600"
+                      />
+                      <button
+                        type="submit"
+                        className="px-3 py-1.5 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-md cursor-pointer shrink-0"
+                      >
+                        Registrar
+                      </button>
+                    </div>
+                  </label>
+                </div>
+
+                {newMaestraUsuario.trim() && (
+                  <p className="text-[11px] text-slate-500">
+                    Usuario normalizado para iniciar sesión:{' '}
+                    <strong className="font-mono-code text-slate-800">
+                      {normalizeTeacherUsername(newMaestraUsuario) || '—'}
+                    </strong>
+                  </p>
+                )}
+
+                {isInicialNivel(newMaestraGrado) && (
+                  <p className="text-[11px] text-blue-700">
+                    Nota: Al elegir Educación Inicial, esta maestra quedará compartida automáticamente para 1er, 2do y 3er Nivel.
+                  </p>
+                )}
+
+                {teacherFormFeedback && (
+                  <div
+                    className={`p-2.5 rounded-lg border text-xs ${
+                      teacherFormFeedback.type === 'ok'
+                        ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                        : 'bg-red-50 border-red-200 text-red-900'
+                    }`}
+                  >
+                    {teacherFormFeedback.text}
+                  </div>
+                )}
+              </form>
+            </div>
+
+            {onOpenClearDatabaseModal && (
+              <div className="lg:col-span-12 bg-red-50/70 border border-red-200 rounded-xl p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                <div className="flex items-start gap-3">
+                  <div className="w-9 h-9 rounded-lg bg-red-100 text-red-700 flex items-center justify-center shrink-0 mt-0.5">
+                    <ShieldAlert className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <h2 className="text-sm font-bold text-red-950">
+                      Zona de peligro · Vaciar base de datos
+                    </h2>
+                    <p className="text-xs text-red-800 mt-0.5 leading-relaxed">
+                      Elimina todos los estudiantes, boletas e indicadores de la aplicación
+                      {supabaseReady
+                        ? ' y de Supabase (también puedes incluir las cuentas de maestras)'
+                        : ' (con opción de incluir las maestras)'}
+                      . Requiere confirmación doble y frase de seguridad.
+                    </p>
+                    <p className="text-[11px] font-semibold text-red-900 mt-1 tabular-nums">
+                      Actualmente registrados: {estudiantes.length} estudiantes ·{' '}
+                      {boletas.length} boletas · {totalGradeBankIndicatorsCount}{' '}
+                      indicadores en bancos · {maestras.length} maestras
+                    </p>
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={onOpenClearDatabaseModal}
+                  className="w-full sm:w-auto flex items-center justify-center gap-1.5 px-4 py-2.5 text-xs font-semibold text-white bg-red-600 hover:bg-red-700 rounded-lg cursor-pointer shrink-0 transition-colors"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>Vaciar base de datos...</span>
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+      ) : isAdmin && activeSection === 'importar_pdfs' && onBatchImportPdfRosters ? (
+        <AdminPdfImportView
+          plantel={plantel}
+          maestras={maestras}
+          estudiantes={estudiantes}
+          supabaseReady={supabaseReady}
+          onSyncDatabaseBeforeCheck={onSyncDatabaseBeforeCheck}
+          onConfirmBatchImport={onBatchImportPdfRosters}
+          onRetrySyncAllToSupabase={onRetrySyncAllToSupabase}
+          onGoToBoletas={() => setActiveSection('boletas')}
+        />
+      ) : isAdmin &&
+        activeSection === 'instrumentos_beta' &&
+        onSaveInstrumentoEvaluacion &&
+        onDeleteInstrumentoEvaluacion ? (
+        <AdminInstrumentosBetaView
+          plantel={plantel}
+          maestras={maestras}
+          estudiantes={estudiantes}
+          gradeIndicatorsBank={gradeIndicatorsBank}
+          instrumentos={instrumentosEvaluacion}
+          supabaseReady={supabaseReady}
+          onSaveInstrumento={onSaveInstrumentoEvaluacion}
+          onDeleteInstrumento={onDeleteInstrumentoEvaluacion}
+        />
+      ) : (
+        /* Sección principal: Barra rápida de Fecha de entrega general + Lista + Boleta + Vista previa */
+        <div className="flex-1 flex flex-col min-h-0 overflow-hidden">
+          {/* Barra siempre visible: Fecha de entrega general (maestra y admin) */}
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              applyGeneralFechaEntrega(
+                isAdmin || isMultiGradeTeacher
+                  ? generalFechaScope
+                  : session.grado ?? '1er Grado',
+                generalFechaInput
+              );
+            }}
+            className="bg-white border-b border-slate-200 px-3 sm:px-5 py-2 flex flex-wrap items-center justify-between gap-2.5 shrink-0"
+          >
+            <div className="flex items-center gap-2 min-w-0">
+              <Calendar className="w-3.5 h-3.5 text-blue-700 shrink-0" />
+              <span className="text-xs font-semibold text-slate-800 whitespace-nowrap">
+                Fecha de entrega general:
+              </span>
+              {!isAdmin && !isMultiGradeTeacher && (
+                <span className="text-[11px] font-medium text-blue-800 bg-blue-50 border border-blue-200 px-2 py-0.5 rounded-md whitespace-nowrap">
+                  {session.grado}
+                </span>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 flex-1 sm:flex-initial justify-end">
+              {(isAdmin || isMultiGradeTeacher) && (
+                <select
+                  value={generalFechaScope}
+                  onChange={(e) => {
+                    const nextScope = e.target.value as GradoEscolar | 'Todos';
+                    setGeneralFechaScope(nextScope);
+                    const resolved = resolveHeaderDefaultsForScope(nextScope);
+                    setGeneralFechaInput(resolved.fechaEntrega);
+                  }}
+                  aria-label="Alcance para fecha de entrega general"
+                  className="px-2 py-1 text-xs bg-slate-50 border border-slate-200 rounded-md focus:outline-none focus:border-blue-600 cursor-pointer"
+                >
+                  <option value="Todos">
+                    {isAdmin ? 'Todos los grados' : 'Todos mis niveles'}
+                  </option>
+                  {availableGradosForUser.map((g) => (
+                    <option key={g} value={g}>
+                      {g}
+                    </option>
+                  ))}
+                </select>
+              )}
+
+              <div className="flex items-center border border-slate-200 rounded-md bg-white focus-within:border-blue-600 overflow-hidden">
+                <input
+                  type="text"
+                  value={generalFechaInput}
+                  onChange={(e) => setGeneralFechaInput(e.target.value)}
+                  placeholder="DD/MM/AAAA"
+                  aria-label="Fecha de entrega general"
+                  className="w-28 sm:w-32 px-2.5 py-1 text-xs font-mono-code focus:outline-none"
+                />
+                <label
+                  title="Elegir en calendario"
+                  className="relative px-2 py-1 text-slate-500 hover:text-blue-700 hover:bg-slate-50 border-l border-slate-200 cursor-pointer flex items-center"
+                >
+                  <Calendar className="w-3.5 h-3.5" />
+                  <input
+                    type="date"
+                    value={slashDateToIso(generalFechaInput)}
+                    onChange={(e) => {
+                      if (e.target.value) {
+                        setGeneralFechaInput(isoDateToSlash(e.target.value));
+                      }
+                    }}
+                    className="absolute inset-0 opacity-0 cursor-pointer w-full h-full"
+                    tabIndex={-1}
+                  />
+                </label>
+              </div>
+
+              <button
+                type="submit"
+                disabled={!generalFechaInput.trim() || generalScopeBoletasCount === 0}
+                className="flex items-center gap-1.5 px-3 py-1 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 disabled:opacity-45 rounded-md whitespace-nowrap cursor-pointer transition-colors"
+              >
+                {generalFechaSaved ? (
+                  <>
+                    <Check className="w-3.5 h-3.5" />
+                    <span>Aplicada</span>
+                  </>
+                ) : (
+                  <span>Aplicar a todas ({generalScopeBoletasCount})</span>
+                )}
+              </button>
+            </div>
+          </form>
+
+          {/* Selector compacto de panel en móvil y tablet (< lg) */}
+          <div className="lg:hidden bg-white border-b border-slate-200 px-2.5 py-1.5 shrink-0">
+            <div className="grid grid-cols-3 gap-1 p-0.5 bg-slate-100 rounded-lg">
+              <button
+                type="button"
+                onClick={() => setMobilePane('alumnos')}
+                className={`px-2 py-1.5 text-xs font-semibold rounded-md transition-colors cursor-pointer ${
+                  mobilePane === 'alumnos'
+                    ? 'bg-white text-slate-900 shadow-xs'
+                    : 'text-slate-600'
+                }`}
+              >
+                Alumnos ({scopedStudents.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setMobilePane('boleta')}
+                className={`px-2 py-1.5 text-xs font-semibold rounded-md transition-colors cursor-pointer ${
+                  mobilePane === 'boleta'
+                    ? 'bg-white text-slate-900 shadow-xs'
+                    : 'text-slate-600'
+                }`}
+              >
+                Editar Boleta
+              </button>
+              <button
+                type="button"
+                onClick={() => setMobilePane('documento')}
+                className={`px-2 py-1.5 text-xs font-semibold rounded-md transition-colors cursor-pointer ${
+                  mobilePane === 'documento'
+                    ? 'bg-white text-slate-900 shadow-xs'
+                    : 'text-slate-600'
+                }`}
+              >
+                Ver Boleta
+              </button>
+            </div>
+          </div>
+
+          <div className="flex-1 flex min-h-0 overflow-hidden">
+          {/* Columna izquierda: Estudiantes */}
+          <aside
+            className={`w-full lg:w-56 xl:w-[268px] 2xl:w-72 bg-white lg:border-r border-slate-200 flex-col shrink-0 ${
+              mobilePane === 'alumnos' ? 'flex' : 'hidden lg:flex'
+            }`}
+          >
+            <div className="p-3 border-b border-slate-200 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <h2 className="text-xs font-bold text-slate-900">
+                  {isAdmin
+                    ? `Estudiantes (${scopedStudents.length})`
+                    : isMultiGradeTeacher
+                      ? `${isSharedInicialTeacher ? 'Ed. Inicial' : 'Mis Grados'} (${scopedStudents.length})`
+                      : `Alumnos · ${session.grado}`}
+                </h2>
+                <button
+                  type="button"
+                  onClick={() => setShowNewStudentForm((v) => !v)}
+                  className="flex items-center gap-1 px-2.5 py-1 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-md cursor-pointer"
+                >
+                  <UserPlus className="w-3.5 h-3.5" />
+                  <span>Agregar</span>
+                </button>
+              </div>
+
+              {(isAdmin || isMultiGradeTeacher) && (
+                <div
+                  className={`grid gap-1 p-0.5 bg-slate-100 rounded-md ${
+                    isAdmin ? 'grid-cols-5' : 'grid-cols-4'
+                  }`}
+                >
+                  {(['Todos', ...availableGradosForUser] as const).map((g) => {
+                    const shortLabel =
+                      g === 'Todos'
+                        ? 'Todos'
+                        : isAdmin
+                          ? g.replace(' Nivel', '°N').replace(' Grado', '°G')
+                          : g.replace(' Nivel', '° Niv');
+                    return (
+                      <button
+                        key={g}
+                        type="button"
+                        title={g}
+                        onClick={() => handleSelectGradeFilter(g)}
+                        className={`px-1 py-1 text-[10px] font-semibold rounded transition-colors truncate cursor-pointer ${
+                          gradeFilter === g
+                            ? 'bg-white text-slate-900 shadow-xs'
+                            : 'text-slate-600 hover:text-slate-900'
+                        }`}
+                      >
+                        {shortLabel}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+
+              {searchQuery.trim() && (
+                <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 bg-blue-50 border border-blue-200 rounded-md text-[11px] text-blue-900">
+                  <span className="truncate">
+                    Filtro: <strong>“{searchQuery.trim()}”</strong>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setSearchQuery('')}
+                    className="font-semibold text-blue-700 hover:underline shrink-0 cursor-pointer"
+                  >
+                    Ver todos
+                  </button>
+                </div>
+              )}
+
+              <button
+                type="button"
+                disabled={roleAccessibleStudents.length === 0}
+                onClick={openBatchDownloadModal}
+                className="w-full flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold text-blue-800 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-md disabled:opacity-45 cursor-pointer transition-colors"
+              >
+                <Download className="w-3.5 h-3.5 shrink-0" />
+                <span>
+                  {isAdmin || isMultiGradeTeacher
+                    ? 'Descargar por grado / todas'
+                    : `Descargar todas (${roleAccessibleStudents.length})`}
+                </span>
+              </button>
+            </div>
+
+            {/* Carga rápida de nuevo estudiante */}
+            {showNewStudentForm && (
+              <form
+                onSubmit={handleQuickCreateStudent}
+                className="p-3 bg-blue-50/60 border-b border-blue-200 space-y-2"
+              >
+                <p className="text-xs font-semibold text-blue-950">
+                  Registrar estudiante (
+                  {isAdmin || isMultiGradeTeacher ? newEstGrado : session.grado})
+                </p>
+                <div className="grid grid-cols-2 gap-1.5">
+                  <input
+                    type="text"
+                    required
+                    value={newEstNombres}
+                    onChange={(e) => setNewEstNombres(e.target.value)}
+                    placeholder="Nombres"
+                    className="px-2 py-1 text-xs bg-white border border-slate-200 rounded"
+                  />
+                  <input
+                    type="text"
+                    required
+                    value={newEstApellidos}
+                    onChange={(e) => setNewEstApellidos(e.target.value)}
+                    placeholder="Apellidos"
+                    className="px-2 py-1 text-xs bg-white border border-slate-200 rounded"
+                  />
+                </div>
+                <div className="grid grid-cols-12 gap-1.5">
+                  <select
+                    value={newEstTipoCedula}
+                    onChange={(e) =>
+                      setNewEstTipoCedula(e.target.value as TipoCedula)
+                    }
+                    className="col-span-3 px-1.5 py-1 text-xs bg-white border border-slate-200 rounded"
+                  >
+                    <option value="C.E.">C.E.</option>
+                    <option value="C.I.">C.I.</option>
+                  </select>
+                  <input
+                    type="text"
+                    value={newEstCedula}
+                    onChange={(e) => setNewEstCedula(e.target.value)}
+                    placeholder="Número C.E. / C.I."
+                    className="col-span-6 px-2 py-1 text-xs bg-white border border-slate-200 rounded"
+                  />
+                  <input
+                    type="text"
+                    value={newEstSeccion}
+                    onChange={(e) => setNewEstSeccion(e.target.value)}
+                    placeholder="Sec."
+                    className="col-span-3 px-2 py-1 text-xs bg-white border border-slate-200 rounded"
+                  />
+                </div>
+                {(isAdmin || isMultiGradeTeacher) && (
+                  <select
+                    value={newEstGrado}
+                    onChange={(e) =>
+                      setNewEstGrado(e.target.value as GradoEscolar)
+                    }
+                    className="w-full px-2 py-1 text-xs bg-white border border-slate-200 rounded"
+                  >
+                    {availableGradosForUser.map((g) => (
+                      <option key={g} value={g}>
+                        {g}
+                      </option>
+                    ))}
+                  </select>
+                )}
+                <input
+                  type="text"
+                  value={newEstRep}
+                  onChange={(e) => setNewEstRep(e.target.value)}
+                  placeholder="Representante"
+                  className="w-full px-2 py-1 text-xs bg-white border border-slate-200 rounded"
+                />
+                <div className="grid grid-cols-2 gap-1.5">
+                  <input
+                    type="text"
+                    value={newEstLugar}
+                    onChange={(e) => setNewEstLugar(e.target.value)}
+                    placeholder="Lugar nac."
+                    className="px-2 py-1 text-xs bg-white border border-slate-200 rounded"
+                  />
+                  <input
+                    type="text"
+                    value={newEstFecha}
+                    onChange={(e) => setNewEstFecha(e.target.value)}
+                    placeholder="Fecha nac."
+                    className="px-2 py-1 text-xs bg-white border border-slate-200 rounded"
+                  />
+                </div>
+                <div className="flex justify-end gap-1.5 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => setShowNewStudentForm(false)}
+                    className="px-2.5 py-1 text-xs text-slate-600 hover:text-slate-900 cursor-pointer"
+                  >
+                    Cancelar
+                  </button>
+                  <button
+                    type="submit"
+                    className="px-3 py-1 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded cursor-pointer"
+                  >
+                    Guardar alumno
+                  </button>
+                </div>
+              </form>
+            )}
+
+            {/* Lista */}
+            <div className="flex-1 overflow-y-auto divide-y divide-slate-100">
+              {scopedStudents.length === 0 ? (
+                <div className="p-6 text-center text-xs text-slate-500">
+                  No hay estudiantes registrados en este grado.
+                </div>
+              ) : (
+                scopedStudents.map((est) => {
+                  const active = selectedStudent?.id === est.id;
+                  const bol = boletas.find((b) => b.estudianteId === est.id);
+                  return (
+                    <button
+                      key={est.id}
+                      type="button"
+                      onClick={() => {
+                        setSelectedStudentId(est.id);
+                        setMobilePane('boleta');
+                      }}
+                      className={`w-full px-3.5 py-3 text-left transition-colors cursor-pointer ${
+                        active
+                          ? 'bg-blue-50/80 border-r-2 border-blue-700'
+                          : 'hover:bg-slate-50'
+                      }`}
+                    >
+                      <div className="text-xs font-semibold text-slate-900 truncate">
+                        {est.nombres} {est.apellidos}
+                      </div>
+                      <div className="text-[11px] text-slate-500 mt-0.5 flex items-center gap-1.5 truncate">
+                        <span>{est.grado}</span>
+                        <span aria-hidden="true">·</span>
+                        <span className="font-mono-code">
+                          {est.tipoCedula ?? 'C.E.'} {est.cedulaEscolar || 'S/N'}
+                        </span>
+                      </div>
+                      <div className="text-[11px] text-slate-400 mt-0.5 flex items-center justify-between gap-2 tabular-nums">
+                        <span className="truncate">{est.representante}</span>
+                        <span className="shrink-0">{bol?.indicadores.length ?? 0} ind.</span>
+                      </div>
+                    </button>
+                  );
+                })
+              )}
+            </div>
+          </aside>
+
+          {/* Centro + Derecha: Editor de Estudiante/Boleta/Indicadores + Vista Previa en vivo solo lectura */}
+          <main
+            className={`flex-1 min-w-0 overflow-hidden flex-col lg:flex-row ${
+              mobilePane === 'alumnos' ? 'hidden lg:flex' : 'flex'
+            }`}
+          >
+            {selectedStudent && selectedBoleta ? (
+              <>
+                {/* Columna de edición de estudiante, maestra e indicadores */}
+                <div
+                  className={`flex-1 min-w-0 overflow-y-auto p-3 sm:p-5 space-y-4 ${
+                    mobilePane === 'boleta' ? 'block' : 'hidden lg:block'
+                  }`}
+                >
+                  {/* Cabecera alumno */}
+                  <div className="bg-white border border-slate-200 rounded-xl p-4 flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                      <h2 className="text-base font-bold text-slate-900">
+                        {selectedStudent.nombres} {selectedStudent.apellidos}
+                      </h2>
+                      <p className="text-xs text-slate-500 mt-0.5">
+                        {selectedStudent.grado} · Representante: {selectedStudent.representante}
+                      </p>
+                    </div>
+
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setExpandedPreviewOpen(true)}
+                        className="lg:hidden flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-md cursor-pointer"
+                      >
+                        <Eye className="w-3.5 h-3.5" />
+                        <span>Ver boleta</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => openDeleteStudentModal(selectedStudent)}
+                        title="Eliminar estudiante"
+                        className="flex items-center gap-1 px-2.5 py-1.5 text-xs text-red-600 hover:bg-red-50 border border-transparent hover:border-red-200 rounded-md cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        <span>Eliminar alumno</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* 1. Datos personales del estudiante */}
+                  <section className="bg-white border border-slate-200 rounded-xl p-4 space-y-3">
+                    <h3 className="text-xs font-bold text-slate-800">
+                      1. Datos del estudiante
+                    </h3>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <label className="space-y-1">
+                        <span className="text-[11px] text-slate-500">Nombres</span>
+                        <input
+                          type="text"
+                          value={selectedStudent.nombres}
+                          onChange={(e) =>
+                            onUpdateStudent({
+                              ...selectedStudent,
+                              nombres: e.target.value,
+                            })
+                          }
+                          className="w-full px-2.5 py-1.5 text-xs border border-slate-200 rounded-md focus:outline-none focus:border-blue-600"
+                        />
+                      </label>
+                      <label className="space-y-1">
+                        <span className="text-[11px] text-slate-500">Apellidos</span>
+                        <input
+                          type="text"
+                          value={selectedStudent.apellidos}
+                          onChange={(e) =>
+                            onUpdateStudent({
+                              ...selectedStudent,
+                              apellidos: e.target.value,
+                            })
+                          }
+                          className="w-full px-2.5 py-1.5 text-xs border border-slate-200 rounded-md focus:outline-none focus:border-blue-600"
+                        />
+                      </label>
+                      <div className="grid grid-cols-12 gap-2">
+                        <label className="col-span-4 space-y-1">
+                          <span className="text-[11px] text-slate-500">
+                            Tipo doc.
+                          </span>
+                          <select
+                            value={selectedStudent.tipoCedula ?? 'C.E.'}
+                            onChange={(e) =>
+                              onUpdateStudent({
+                                ...selectedStudent,
+                                tipoCedula: e.target.value as TipoCedula,
+                              })
+                            }
+                            className="w-full px-2 py-1.5 text-xs border border-slate-200 rounded-md bg-white focus:outline-none focus:border-blue-600"
+                          >
+                            <option value="C.E.">C. E.</option>
+                            <option value="C.I.">C. I.</option>
+                          </select>
+                        </label>
+                        <label className="col-span-5 space-y-1">
+                          <span className="text-[11px] text-slate-500">
+                            {selectedStudent.tipoCedula === 'C.I.'
+                              ? 'C. I. (Identidad)'
+                              : 'C. E. (Escolar)'}
+                          </span>
+                          <input
+                            type="text"
+                            value={selectedStudent.cedulaEscolar ?? ''}
+                            onChange={(e) =>
+                              onUpdateStudent({
+                                ...selectedStudent,
+                                cedulaEscolar: e.target.value,
+                              })
+                            }
+                            placeholder="Ej. 36987228"
+                            className="w-full px-2.5 py-1.5 text-xs border border-slate-200 rounded-md focus:outline-none focus:border-blue-600"
+                          />
+                        </label>
+                        <label className="col-span-3 space-y-1">
+                          <span className="text-[11px] text-slate-500">
+                            Sección
+                          </span>
+                          <input
+                            type="text"
+                            value={selectedStudent.seccion ?? 'A'}
+                            onChange={(e) =>
+                              onUpdateStudent({
+                                ...selectedStudent,
+                                seccion: e.target.value,
+                              })
+                            }
+                            placeholder="A"
+                            className="w-full px-2 py-1.5 text-xs border border-slate-200 rounded-md focus:outline-none focus:border-blue-600"
+                          />
+                        </label>
+                      </div>
+                      <label className="space-y-1">
+                        <span className="text-[11px] text-slate-500">Representante</span>
+                        <input
+                          type="text"
+                          value={selectedStudent.representante}
+                          onChange={(e) =>
+                            onUpdateStudent({
+                              ...selectedStudent,
+                              representante: e.target.value,
+                            })
+                          }
+                          className="w-full px-2.5 py-1.5 text-xs border border-slate-200 rounded-md focus:outline-none focus:border-blue-600"
+                        />
+                      </label>
+                      <div className="grid grid-cols-2 gap-2">
+                        <label className="space-y-1">
+                          <span className="text-[11px] text-slate-500">
+                            Lugar nac.
+                          </span>
+                          <input
+                            type="text"
+                            value={selectedStudent.lugarNacimiento}
+                            onChange={(e) =>
+                              onUpdateStudent({
+                                ...selectedStudent,
+                                lugarNacimiento: e.target.value,
+                              })
+                            }
+                            className="w-full px-2.5 py-1.5 text-xs border border-slate-200 rounded-md focus:outline-none focus:border-blue-600"
+                          />
+                        </label>
+                        <label className="space-y-1">
+                          <span className="text-[11px] text-slate-500">
+                            Fecha nac.
+                          </span>
+                          <input
+                            type="text"
+                            value={selectedStudent.fechaNacimiento}
+                            onChange={(e) =>
+                              onUpdateStudent({
+                                ...selectedStudent,
+                                fechaNacimiento: e.target.value,
+                              })
+                            }
+                            className="w-full px-2.5 py-1.5 text-xs border border-slate-200 rounded-md focus:outline-none focus:border-blue-600"
+                          />
+                        </label>
+                      </div>
+                      {(isAdmin || isMultiGradeTeacher) && (
+                        <label className="space-y-1">
+                          <span className="text-[11px] text-slate-500">
+                            Grado / Nivel
+                          </span>
+                          <select
+                            value={selectedStudent.grado}
+                            onChange={(e) => {
+                              const nextG = e.target.value as GradoEscolar;
+                              const nextGradeBank = gradeIndicatorsBank[nextG] ?? [];
+                              const mappedIndicadores: IndicadorEvaluado[] = nextGradeBank.map(
+                                (base) => {
+                                  const normDesc = normalizeIndicatorCompareText(base.descripcion);
+                                  const prevMatch =
+                                    selectedBoleta.indicadores.find(
+                                      (ind) => ind.id === base.id
+                                    ) ??
+                                    selectedBoleta.indicadores.find(
+                                      (ind) =>
+                                        normalizeIndicatorCompareText(ind.descripcion) ===
+                                        normDesc
+                                    );
+                                  return {
+                                    id: base.id,
+                                    area: base.area,
+                                    descripcion: base.descripcion,
+                                    nivel: prevMatch?.nivel ?? '',
+                                    vineta: normalizeIndicadorVineta(base.vineta),
+                                  };
+                                }
+                              );
+                              onUpdateStudent({ ...selectedStudent, grado: nextG });
+                              onUpdateBoleta({
+                                ...selectedBoleta,
+                                grado: nextG,
+                                indicadores:
+                                  nextGradeBank.length > 0
+                                    ? mappedIndicadores
+                                    : selectedBoleta.indicadores,
+                              });
+                            }}
+                            className="w-full px-2.5 py-1.5 text-xs border border-slate-200 rounded-md bg-white"
+                          >
+                            {availableGradosForUser.map((g) => (
+                              <option key={g} value={g}>
+                                {g}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+                      )}
+
+                      <div className="space-y-1">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[11px] text-slate-500">
+                            Fecha de entrega (esta boleta)
+                          </span>
+                          {generalFechaInput.trim() &&
+                            selectedBoleta.fechaEntrega.trim() !==
+                              generalFechaInput.trim() && (
+                              <span className="text-[10px] font-semibold text-blue-800 bg-blue-50 border border-blue-200 px-1.5 py-0.5 rounded">
+                                Personalizada
+                              </span>
+                            )}
+                        </div>
+                        <div className="flex items-center border border-slate-200 rounded-md bg-white focus-within:border-blue-600 overflow-hidden">
+                          <input
+                            type="text"
+                            value={selectedBoleta.fechaEntrega}
+                            onChange={(e) =>
+                              onUpdateBoleta({
+                                ...selectedBoleta,
+                                fechaEntrega: e.target.value,
+                              })
+                            }
+                            placeholder="Ej. 12/12/2025"
+                            className="w-full px-2.5 py-1.5 text-xs font-mono-code focus:outline-none"
+                          />
+                          <label
+                            title="Elegir fecha en calendario"
+                            className="relative px-2 py-1.5 text-slate-500 hover:text-blue-700 hover:bg-slate-50 border-l border-slate-200 cursor-pointer flex items-center shrink-0"
+                          >
+                            <Calendar className="w-3.5 h-3.5" />
+                            <input
+                              type="date"
+                              value={slashDateToIso(selectedBoleta.fechaEntrega)}
+                              onChange={(e) => {
+                                if (e.target.value) {
+                                  onUpdateBoleta({
+                                    ...selectedBoleta,
+                                    fechaEntrega: isoDateToSlash(e.target.value),
+                                  });
+                                }
+                              }}
+                              className="absolute inset-0 opacity-0 cursor-pointer w-full h-full"
+                              tabIndex={-1}
+                            />
+                          </label>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-3 pt-0.5">
+                          {generalFechaInput.trim() &&
+                            selectedBoleta.fechaEntrega.trim() !==
+                              generalFechaInput.trim() && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  onUpdateBoleta({
+                                    ...selectedBoleta,
+                                    fechaEntrega: generalFechaInput.trim(),
+                                  })
+                                }
+                                className="text-[11px] font-medium text-blue-700 hover:underline cursor-pointer"
+                              >
+                                Usar general ({generalFechaInput.trim()})
+                              </button>
+                            )}
+                          {selectedBoleta.fechaEntrega.trim() && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                applyGeneralFechaEntrega(
+                                  isAdmin || isMultiGradeTeacher
+                                    ? selectedStudent.grado
+                                    : session.grado ?? '1er Grado',
+                                  selectedBoleta.fechaEntrega
+                                )
+                              }
+                              className="text-[11px] font-medium text-slate-600 hover:text-blue-700 hover:underline cursor-pointer"
+                            >
+                              Aplicar esta fecha a todo {selectedStudent.grado}
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  </section>
+
+                  {/* 2. Evaluación de indicadores agregados (solo marcar el literal con botones check) */}
+                  <section className="bg-white border border-slate-200 rounded-xl p-4 space-y-3.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <h3 className="text-xs font-bold text-slate-800">
+                          2. Evaluación de indicadores ({selectedBoleta.indicadores.length})
+                        </h3>
+                        <p className="text-[11px] text-slate-500">
+                          Marca el literal que corresponde a este estudiante en cada indicador.
+                        </p>
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (isAdmin || isMultiGradeTeacher) {
+                            handleSelectBankGrade(selectedStudent.grado, true);
+                          } else {
+                            setActiveSection('indicadores');
+                          }
+                        }}
+                        className="flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-blue-800 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-md whitespace-nowrap cursor-pointer"
+                      >
+                        <ListChecks className="w-3.5 h-3.5" />
+                        <span>Gestionar indicadores</span>
+                      </button>
+                    </div>
+
+                    {selectedBoleta.indicadores.length === 0 ? (
+                      <div className="p-5 border border-dashed border-slate-200 rounded-lg text-center space-y-2">
+                        <p className="text-xs text-slate-500">
+                          No hay indicadores agregados para {selectedStudent.grado}.
+                        </p>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (isAdmin || isMultiGradeTeacher) {
+                              handleSelectBankGrade(selectedStudent.grado, true);
+                            } else {
+                              setActiveSection('indicadores');
+                            }
+                          }}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-md cursor-pointer"
+                        >
+                          <Plus className="w-3.5 h-3.5" />
+                          <span>Ir a agregar indicadores</span>
+                        </button>
+                      </div>
+                    ) : (
+                      <div className="space-y-3">
+                        {selectedBoleta.indicadores.map((ind, idx) => (
+                          <div
+                            key={ind.id}
+                            className="p-3.5 border border-slate-200 rounded-xl space-y-3 bg-white"
+                          >
+                            <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-100">
+                              <div className="flex items-center gap-2 min-w-0">
+                                <span className="text-xs font-bold text-slate-900 tabular-nums shrink-0">
+                                  Indicador #{idx + 1}
+                                </span>
+                                <span className="text-[11px] font-medium text-slate-500">
+                                  · Área: {ind.area || 'General'}
+                                </span>
+                              </div>
+                              <span
+                                className={`text-[11px] font-semibold ${
+                                  ind.nivel ? 'text-blue-800' : 'text-amber-700'
+                                }`}
+                              >
+                                {ind.nivel
+                                  ? `Literal: ${ind.nivel}`
+                                  : 'Pendiente por marcar'}
+                              </span>
+                            </div>
+
+                            <p className="text-xs text-slate-800 leading-relaxed">
+                              {ind.descripcion}
+                            </p>
+
+                            <LiteralCheckGroup
+                              label={`Marcar literal para Indicador #${idx + 1}:`}
+                              value={ind.nivel}
+                              vineta={ind.vineta}
+                              onChange={(nivel) =>
+                                handleUpdateStudentIndicatorNivel(ind.id, nivel)
+                              }
+                            />
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </section>
+
+                  {/* 3. Recomendaciones */}
+                  <section className="bg-white border border-slate-200 rounded-xl p-4 space-y-2">
+                    <h3 className="text-xs font-bold text-slate-800">
+                      3. Observaciones y recomendaciones
+                    </h3>
+                    <AutoGrowTextarea
+                      disallowLineBreaks
+                      value={selectedBoleta.recomendaciones}
+                      onValueChange={(val) =>
+                        onUpdateBoleta({
+                          ...selectedBoleta,
+                          recomendaciones: val,
+                        })
+                      }
+                      placeholder="Escribe las recomendaciones pedagógicas para el estudiante y representante..."
+                      className="w-full px-3 py-2 text-xs border border-slate-200 rounded-lg focus:outline-none focus:border-blue-600"
+                    />
+                  </section>
+                </div>
+
+                {/* Columna derecha en escritorio / pestaña Documento en móvil: Boleta en vivo (SOLO LECTURA) */}
+                {previewCollapsed && mobilePane !== 'documento' ? (
+                  <aside
+                    aria-label="Vista previa retraída"
+                    className="hidden lg:flex w-14 border-l border-slate-200 bg-white flex-col items-center py-3 gap-2.5 shrink-0"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => setPreviewCollapsed(false)}
+                      title="Expandir vista previa de la boleta"
+                      aria-label="Expandir vista previa de la boleta"
+                      className="w-10 h-9 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white shadow-sm flex items-center justify-center transition-colors cursor-pointer"
+                    >
+                      <ChevronLeft className="w-4 h-4 stroke-[2.75]" />
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => setPreviewCollapsed(false)}
+                      title="Ver vista previa"
+                      aria-label="Ver vista previa"
+                      className="w-10 h-10 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 flex items-center justify-center transition-colors cursor-pointer"
+                    >
+                      <Eye className="w-4 h-4" />
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={handleDownloadStudentPdf}
+                      title="Descargar PDF"
+                      aria-label="Descargar PDF"
+                      className="w-10 h-10 rounded-lg bg-blue-700 hover:bg-blue-800 text-white shadow-xs flex items-center justify-center transition-colors cursor-pointer"
+                    >
+                      <Download className="w-4 h-4" />
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => setExpandedPreviewOpen(true)}
+                      title="Ampliar documento"
+                      aria-label="Ampliar documento"
+                      className="w-10 h-10 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200 flex items-center justify-center transition-colors cursor-pointer"
+                    >
+                      <Maximize2 className="w-4 h-4" />
+                    </button>
+
+                    <div className="mt-auto pb-2 select-none">
+                      <span className="[writing-mode:vertical-rl] rotate-180 text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                        Vista previa
+                      </span>
+                    </div>
+                  </aside>
+                ) : (
+                  <aside
+                    className={`w-full lg:w-[350px] xl:w-[440px] 2xl:w-[510px] lg:border-l border-slate-200 bg-slate-100 flex-col shrink-0 overflow-hidden ${
+                      mobilePane === 'documento' ? 'flex flex-1' : 'hidden lg:flex'
+                    }`}
+                  >
+                    <div className="bg-white border-b border-slate-200 px-4 py-3 flex flex-wrap items-center justify-between gap-2 shrink-0">
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <button
+                          type="button"
+                          onClick={() => setPreviewCollapsed(true)}
+                          title="Retraer vista previa"
+                          aria-label="Retraer vista previa"
+                          className="hidden lg:inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-white bg-indigo-600 hover:bg-indigo-700 rounded-md shadow-xs cursor-pointer whitespace-nowrap transition-colors shrink-0"
+                        >
+                          <span>Retraer</span>
+                          <ChevronRight className="w-3.5 h-3.5 stroke-[2.75]" />
+                        </button>
+                        <div className="min-w-0">
+                          <h3 className="text-xs font-bold text-slate-900 truncate">
+                            Vista previa del documento
+                          </h3>
+                          <p className="text-[11px] text-slate-500 truncate">
+                            Solo lectura · Actualización en vivo
+                          </p>
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={handleDownloadStudentPdf}
+                          className="flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-md cursor-pointer whitespace-nowrap"
+                        >
+                          <Download className="w-3.5 h-3.5" />
+                          <span>Descargar PDF</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          disabled={roleAccessibleStudents.length === 0}
+                          onClick={openBatchDownloadModal}
+                          title="Descargar boletas por grado o todos los grados"
+                          className="flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-blue-800 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-md disabled:opacity-45 cursor-pointer whitespace-nowrap"
+                        >
+                          <Download className="w-3.5 h-3.5" />
+                          <span>Por grado</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={handleShareStudentBoleta}
+                          title="Compartir boleta en PDF"
+                          className="flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-white hover:bg-slate-100 border border-slate-200 rounded-md cursor-pointer whitespace-nowrap"
+                        >
+                          <Share2 className="w-3.5 h-3.5" />
+                          <span>Compartir</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => setExpandedPreviewOpen(true)}
+                          title="Ampliar documento"
+                          className="p-1.5 text-slate-600 hover:bg-slate-100 border border-slate-200 rounded-md cursor-pointer"
+                        >
+                          <Maximize2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+
+                    {shareFeedback && (
+                      <div className="bg-emerald-50 border-b border-emerald-200 px-4 py-2 text-xs text-emerald-900 font-medium shrink-0">
+                        {shareFeedback}
+                      </div>
+                    )}
+
+                    <div className="flex-1 overflow-auto drafting-desk-bg p-5 flex justify-center items-start">
+                      <BoletaPreviewSheet
+                        template={activeTemplate}
+                        plantel={plantel}
+                        estudiante={selectedStudent}
+                        boleta={selectedBoleta}
+                        zoom={0.56}
+                      />
+                    </div>
+
+                    {isAdmin && onRepairBoletaTable && (
+                      <div className="bg-white border-t border-slate-200 px-4 py-2 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 shrink-0">
+                        <span>Plantilla: {activeTemplate.name}</span>
+                        <button
+                          type="button"
+                          onClick={onRepairBoletaTable}
+                          className="inline-flex items-center gap-1 font-semibold text-amber-700 hover:text-amber-800 hover:underline cursor-pointer"
+                        >
+                          <Wrench className="w-3 h-3" />
+                          <span>Corregir tabla</span>
+                        </button>
+                      </div>
+                    )}
+                  </aside>
+                )}
+              </>
+            ) : (
+              <div className="flex-1 flex items-center justify-center p-6">
+                <div className="text-center max-w-sm">
+                  <p className="text-sm font-semibold text-slate-700">
+                    Selecciona un estudiante
+                  </p>
+                  <p className="text-xs text-slate-500 mt-1">
+                    Elige un alumno de la lista izquierda o registra uno nuevo para editar su boleta y ver el documento en vivo.
+                  </p>
+                </div>
+              </div>
+            )}
+          </main>
+          </div>
+        </div>
+      )}
+
+      {/* Modal ampliado del documento (solo lectura + descarga/impresión/compartir) */}
+      {expandedPreviewOpen && selectedStudent && selectedBoleta && (
+        <div
+          className="fixed inset-0 bg-slate-900/50 backdrop-blur-[1px] z-50 flex items-center justify-center p-4"
+          onClick={() => setExpandedPreviewOpen(false)}
+        >
+          <div
+            className="bg-white border border-slate-200 rounded-xl shadow-xl w-full max-w-4xl max-h-[92vh] flex flex-col overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-5 py-3.5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h3 className="text-sm font-bold text-slate-900">
+                  Boleta de {selectedStudent.nombres} {selectedStudent.apellidos}
+                </h3>
+                <p className="text-xs text-slate-500">
+                  Documento generado solo lectura · {selectedStudent.grado}
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={handleDownloadStudentPdf}
+                  className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-md cursor-pointer"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>Descargar PDF</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleShareStudentBoleta}
+                  className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white hover:bg-slate-50 border border-slate-200 rounded-md cursor-pointer"
+                >
+                  <Share2 className="w-3.5 h-3.5" />
+                  <span>Compartir</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => window.print()}
+                  className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white hover:bg-slate-50 border border-slate-200 rounded-md cursor-pointer"
+                >
+                  <Printer className="w-3.5 h-3.5" />
+                  <span>Imprimir</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setExpandedPreviewOpen(false)}
+                  className="p-1.5 text-slate-400 hover:text-slate-700 rounded-md cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+
+            <div className="flex-1 overflow-auto drafting-desk-bg p-6">
+              <BoletaPreviewSheet
+                template={activeTemplate}
+                plantel={plantel}
+                estudiante={selectedStudent}
+                boleta={selectedBoleta}
+                zoom={0.85}
+              />
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal de verificación estricta para eliminar alumno */}
+      {studentPendingDelete && (
+        <div
+          className="fixed inset-0 bg-slate-900/60 backdrop-blur-[1px] z-50 flex items-center justify-center p-3 sm:p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="delete-student-modal-title"
+          onClick={closeDeleteStudentModal}
+          onKeyDown={(e) => {
+            if (e.key === 'Escape') {
+              closeDeleteStudentModal();
+            }
+          }}
+        >
+          <form
+            onSubmit={handleConfirmDeleteStudent}
+            onClick={(e) => e.stopPropagation()}
+            className="bg-white border border-red-200 rounded-xl shadow-2xl w-full max-w-md max-h-[92dvh] overflow-y-auto"
+          >
+            <div className="px-4 sm:px-5 py-3.5 border-b border-red-100 bg-red-50/70 flex items-start justify-between gap-3">
+              <div className="flex items-start gap-2.5">
+                <div className="w-8 h-8 rounded-lg bg-red-100 text-red-700 flex items-center justify-center shrink-0 mt-0.5">
+                  <AlertTriangle className="w-4 h-4" />
+                </div>
+                <div>
+                  <h3
+                    id="delete-student-modal-title"
+                    className="text-sm font-bold text-red-950"
+                  >
+                    Verificación para eliminar alumno
+                  </h3>
+                  <p className="text-[11px] text-red-800 mt-0.5">
+                    Esta acción es permanente y no se puede deshacer.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={closeDeleteStudentModal}
+                aria-label="Cerrar ventana"
+                className="p-1 text-slate-400 hover:text-slate-700 rounded-md cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-4 sm:p-5 space-y-4">
+              <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 space-y-1">
+                <div className="text-[11px] text-slate-500">
+                  Se eliminará al estudiante junto con toda su boleta y sus literales evaluados:
+                </div>
+                <div className="text-sm font-bold text-slate-900 select-none">
+                  {expectedDeleteStudentName}
+                </div>
+                <div className="text-[11px] text-slate-600">
+                  {studentPendingDelete.grado} · Representante:{' '}
+                  {studentPendingDelete.representante}
+                </div>
+              </div>
+
+              <label className="flex items-start gap-2.5 p-3 rounded-lg border border-slate-200 bg-white hover:bg-slate-50/60 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={deleteConfirmAcknowledged}
+                  onChange={(e) =>
+                    setDeleteConfirmAcknowledged(e.target.checked)
+                  }
+                  className="mt-0.5 w-4 h-4 rounded border-slate-300 text-red-600 focus:ring-red-500 shrink-0 cursor-pointer"
+                />
+                <span className="text-xs text-slate-800 leading-relaxed">
+                  Estoy completamente seguro(a) de eliminar a este alumno y
+                  entiendo que se perderá su boleta de forma definitiva.
+                </span>
+              </label>
+
+              <div className="space-y-1.5">
+                <label
+                  htmlFor="confirm-delete-student-name"
+                  className="block text-xs font-semibold text-slate-800"
+                >
+                  Para confirmar, escribe el nombre completo tal cual aparece arriba:
+                </label>
+                <input
+                  id="confirm-delete-student-name"
+                  type="text"
+                  value={deleteConfirmNameInput}
+                  onChange={(e) => setDeleteConfirmNameInput(e.target.value)}
+                  placeholder="Escribe el nombre completo tal cual..."
+                  autoComplete="off"
+                  autoCorrect="off"
+                  spellCheck={false}
+                  autoFocus
+                  className={`w-full px-3 py-2 text-xs rounded-lg border focus:outline-none ${
+                    isDeleteNameExactMatch
+                      ? 'border-emerald-500 bg-emerald-50/40 text-slate-900'
+                      : deleteConfirmNameInput.length > 0
+                        ? 'border-red-300 bg-red-50/30 text-slate-900 focus:border-red-500'
+                        : 'border-slate-300 bg-white text-slate-900 focus:border-red-500'
+                  }`}
+                />
+                {deleteConfirmNameInput.length > 0 && !isDeleteNameExactMatch && (
+                  <p className="text-[11px] text-red-700">
+                    {deleteConfirmNameInput.trim().toLowerCase() ===
+                    expectedDeleteStudentName.toLowerCase()
+                      ? 'Casi coincide: respeta mayúsculas, minúsculas y tildes tal cual.'
+                      : 'Escribe el nombre y apellido exactamente igual que arriba.'}
+                  </p>
+                )}
+                {isDeleteNameExactMatch && (
+                  <p className="text-[11px] text-emerald-700 font-medium flex items-center gap-1">
+                    <Check className="w-3.5 h-3.5" />
+                    <span>Nombre verificado correctamente.</span>
+                  </p>
+                )}
+              </div>
+
+              <div className="flex flex-col-reverse sm:flex-row sm:justify-end gap-2 pt-2 border-t border-slate-100">
+                <button
+                  type="button"
+                  onClick={closeDeleteStudentModal}
+                  className="w-full sm:w-auto px-3.5 py-2 text-xs font-medium text-slate-700 bg-white hover:bg-slate-100 border border-slate-200 rounded-lg cursor-pointer"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  disabled={!canConfirmDeleteStudent}
+                  className={`w-full sm:w-auto flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-lg transition-colors ${
+                    canConfirmDeleteStudent
+                      ? 'bg-red-600 hover:bg-red-700 text-white cursor-pointer'
+                      : 'bg-slate-200 text-slate-400 cursor-not-allowed'
+                  }`}
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>Eliminar alumno definitivamente</span>
+                </button>
+              </div>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Modal de confirmación para eliminar indicador del grado */}
+      {indicatorPendingDelete && (
+        <div
+          className="fixed inset-0 bg-slate-900/60 backdrop-blur-[1px] z-50 flex items-center justify-center p-3 sm:p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="delete-indicator-modal-title"
+          onClick={closeDeleteIndicatorModal}
+          onKeyDown={(e) => {
+            if (e.key === 'Escape') {
+              closeDeleteIndicatorModal();
+            }
+          }}
+        >
+          <form
+            onSubmit={handleConfirmDeleteIndicator}
+            onClick={(e) => e.stopPropagation()}
+            className="bg-white border border-red-200 rounded-xl shadow-2xl w-full max-w-md max-h-[90dvh] overflow-y-auto"
+          >
+            <div className="px-4 sm:px-5 py-3.5 border-b border-red-100 bg-red-50/70 flex items-start justify-between gap-3">
+              <div className="flex items-start gap-2.5">
+                <div className="w-8 h-8 rounded-lg bg-red-100 text-red-700 flex items-center justify-center shrink-0 mt-0.5">
+                  <AlertTriangle className="w-4 h-4" />
+                </div>
+                <div>
+                  <h3
+                    id="delete-indicator-modal-title"
+                    className="text-sm font-bold text-red-950"
+                  >
+                    Confirmar eliminación de indicador
+                  </h3>
+                  <p className="text-[11px] text-red-800 mt-0.5">
+                    Grado afectado: {activeBankGrado}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={closeDeleteIndicatorModal}
+                aria-label="Cerrar ventana"
+                className="p-1 text-slate-400 hover:text-slate-700 rounded-md cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-4 sm:p-5 space-y-4">
+              <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 space-y-1.5">
+                <div className="text-[11px] font-bold text-slate-700">
+                  Área: {indicatorPendingDelete.area || 'Sin área'}
+                </div>
+                <p className="text-xs text-slate-800 leading-relaxed">
+                  {indicatorPendingDelete.descripcion}
+                </p>
+                <div className="pt-1 text-[11px] text-slate-600 tabular-nums">
+                  Se quitará de{' '}
+                  <strong>{affectedStudentsInBankGrade}</strong> boleta(s) de{' '}
+                  {activeBankGrado}
+                  {pendingIndicatorEvaluatedCount > 0 && (
+                    <span className="text-amber-800 font-semibold">
+                      {' '}
+                      ({pendingIndicatorEvaluatedCount} ya tiene(n) literal evaluado)
+                    </span>
+                  )}
+                  .
+                </div>
+              </div>
+
+              <label className="flex items-start gap-2.5 p-3 rounded-lg border border-slate-200 bg-white hover:bg-slate-50/60 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={deleteIndConfirmed}
+                  onChange={(e) => setDeleteIndConfirmed(e.target.checked)}
+                  className="mt-0.5 w-4 h-4 rounded border-slate-300 text-red-600 focus:ring-red-500 shrink-0 cursor-pointer"
+                />
+                <span className="text-xs text-slate-800 leading-relaxed">
+                  Confirmo que deseo eliminar este indicador del banco de{' '}
+                  <strong>{activeBankGrado}</strong> y de todas las boletas de
+                  ese grado.
+                </span>
+              </label>
+
+              <div className="flex flex-col-reverse sm:flex-row sm:justify-end gap-2 pt-2 border-t border-slate-100">
+                <button
+                  type="button"
+                  onClick={closeDeleteIndicatorModal}
+                  className="w-full sm:w-auto px-3.5 py-2 text-xs font-medium text-slate-700 bg-white hover:bg-slate-100 border border-slate-200 rounded-lg cursor-pointer"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  disabled={!deleteIndConfirmed}
+                  className={`w-full sm:w-auto flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-lg transition-colors ${
+                    deleteIndConfirmed
+                      ? 'bg-red-600 hover:bg-red-700 text-white cursor-pointer'
+                      : 'bg-slate-200 text-slate-400 cursor-not-allowed'
+                  }`}
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>Eliminar indicador</span>
+                </button>
+              </div>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Popup modal: Indicador duplicado en el mismo grado */}
+      {duplicateIndicatorModal && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-900/55 backdrop-blur-[1px] flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="dup-ind-modal-title"
+          onClick={() => setDuplicateIndicatorModal(null)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md bg-white rounded-xl border border-amber-200 shadow-2xl overflow-hidden"
+          >
+            <div className="px-5 py-4 bg-amber-50 border-b border-amber-200 flex items-start justify-between gap-3">
+              <div className="flex items-start gap-2.5">
+                <div className="w-8 h-8 rounded-lg bg-amber-100 text-amber-700 flex items-center justify-center shrink-0">
+                  <AlertTriangle className="w-4 h-4" />
+                </div>
+                <div>
+                  <h3
+                    id="dup-ind-modal-title"
+                    className="text-sm font-bold text-amber-950"
+                  >
+                    No se puede registrar indicador duplicado
+                  </h3>
+                  <p className="text-[11px] text-amber-800 mt-0.5">
+                    Ya hay un indicador igual registrado en el mismo grado.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setDuplicateIndicatorModal(null)}
+                aria-label="Cerrar aviso"
+                className="p-1 text-amber-700 hover:text-amber-950 rounded-md cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-4 sm:p-5 space-y-3">
+              <p className="text-xs text-slate-700 leading-relaxed">
+                No es posible registrar nuevamente el indicador{' '}
+                <strong className="text-slate-900">
+                  “{duplicateIndicatorModal.descripcion}”
+                </strong>{' '}
+                porque ya existe en:
+              </p>
+
+              <div className="space-y-2 max-h-48 overflow-y-auto">
+                {duplicateIndicatorModal.matches.map((m) => (
+                  <div
+                    key={`${m.grado}_${m.existing.id}`}
+                    className="p-2.5 rounded-lg bg-slate-50 border border-slate-200 space-y-0.5"
+                  >
+                    <div className="flex items-center justify-between gap-2 text-[11px] font-bold text-slate-900">
+                      <span>{m.grado}</span>
+                      <span className="text-slate-500 font-medium">
+                        Área: {m.existing.area || 'General'}
+                      </span>
+                    </div>
+                    <p className="text-xs text-slate-700">
+                      {m.existing.descripcion}
+                    </p>
+                  </div>
+                ))}
+              </div>
+
+              <div className="flex justify-end pt-2 border-t border-slate-100">
+                <button
+                  type="button"
+                  onClick={() => setDuplicateIndicatorModal(null)}
+                  className="px-4 py-2 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-lg cursor-pointer"
+                >
+                  Entendido
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal: Descargar todas las boletas por grado o todos los grados */}
+      {batchDownloadOpen && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-900/55 backdrop-blur-[1px] flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="batch-download-modal-title"
+          onClick={() => {
+            if (!batchDownloadBusy) setBatchDownloadOpen(false);
+          }}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md bg-white rounded-xl border border-slate-200 shadow-2xl overflow-hidden"
+          >
+            <div className="px-5 py-4 bg-slate-50 border-b border-slate-200 flex items-start justify-between gap-3">
+              <div className="flex items-start gap-2.5">
+                <div className="w-8 h-8 rounded-lg bg-blue-100 text-blue-700 flex items-center justify-center shrink-0">
+                  <Download className="w-4 h-4" />
+                </div>
+                <div>
+                  <h3
+                    id="batch-download-modal-title"
+                    className="text-sm font-bold text-slate-900"
+                  >
+                    Descargar boletas en lote
+                  </h3>
+                  <p className="text-[11px] text-slate-500 mt-0.5">
+                    {isAdmin
+                      ? 'Descarga un grado específico o todos los grados del plantel.'
+                      : isMultiGradeTeacher
+                        ? 'Descarga un nivel específico o todos tus niveles asignados.'
+                        : `Descarga todas las boletas de ${session.grado}.`}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={batchDownloadBusy}
+                onClick={() => setBatchDownloadOpen(false)}
+                aria-label="Cerrar"
+                className="p-1 text-slate-400 hover:text-slate-700 rounded-md cursor-pointer disabled:opacity-40"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-4 sm:p-5 space-y-4">
+              {isAdmin || isMultiGradeTeacher ? (
+                <label className="block space-y-1.5">
+                  <span className="text-xs font-semibold text-slate-800">
+                    Grado / Alcance a descargar
+                  </span>
+                  <select
+                    value={batchDownloadScope}
+                    disabled={batchDownloadBusy}
+                    onChange={(e) => {
+                      setBatchDownloadScope(
+                        e.target.value as GradoEscolar | 'Todos'
+                      );
+                      setBatchDownloadFeedback(null);
+                    }}
+                    className="w-full px-3 py-2 text-xs bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-blue-700 cursor-pointer"
+                  >
+                    <option value="Todos">
+                      {isAdmin
+                        ? `Todos los grados (${roleAccessibleStudents.length} boletas)`
+                        : `Todos mis niveles (${roleAccessibleStudents.length} boletas)`}
+                    </option>
+                    {availableGradosForUser.map((g) => {
+                      const count = roleAccessibleStudents.filter(
+                        (est) => est.grado === g && boletaByStudentId.has(est.id)
+                      ).length;
+                      return (
+                        <option key={g} value={g}>
+                          {g} ({count} {count === 1 ? 'boleta' : 'boletas'})
+                        </option>
+                      );
+                    })}
+                  </select>
+                </label>
+              ) : (
+                <div className="p-3 rounded-lg bg-blue-50/70 border border-blue-200 flex items-center justify-between gap-2 text-xs">
+                  <span className="font-semibold text-blue-950">
+                    Grado asignado: {session.grado}
+                  </span>
+                  <span className="font-bold text-blue-800 tabular-nums">
+                    {batchTargetEntries.length} boleta(s)
+                  </span>
+                </div>
+              )}
+
+              <div className="space-y-1.5">
+                <span className="block text-xs font-semibold text-slate-800">
+                  Formato de descarga
+                </span>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    disabled={batchDownloadBusy}
+                    onClick={() => setBatchDownloadFormat('combined_pdf')}
+                    className={`p-2.5 rounded-lg border text-left transition-colors cursor-pointer ${
+                      batchDownloadFormat === 'combined_pdf'
+                        ? 'border-blue-700 bg-blue-50/70 text-blue-950'
+                        : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                    }`}
+                  >
+                    <div className="text-xs font-bold">PDF único</div>
+                    <div className="text-[11px] text-slate-500 mt-0.5">
+                      Todas las boletas juntas en un solo archivo .pdf
+                    </div>
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={batchDownloadBusy}
+                    onClick={() => setBatchDownloadFormat('zip')}
+                    className={`p-2.5 rounded-lg border text-left transition-colors cursor-pointer ${
+                      batchDownloadFormat === 'zip'
+                        ? 'border-blue-700 bg-blue-50/70 text-blue-950'
+                        : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                    }`}
+                  >
+                    <div className="text-xs font-bold">Archivo ZIP</div>
+                    <div className="text-[11px] text-slate-500 mt-0.5">
+                      Un PDF individual por cada estudiante
+                    </div>
+                  </button>
+                </div>
+              </div>
+
+              {batchTargetEntries.length === 0 && (
+                <div className="p-2.5 rounded-lg bg-amber-50 border border-amber-200 text-xs text-amber-900">
+                  No hay estudiantes con boleta registrados en este alcance.
+                </div>
+              )}
+
+              {batchDownloadBusy && batchDownloadProgress && (
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between text-[11px] font-medium text-slate-700 tabular-nums">
+                    <span>Generando boletas en PDF...</span>
+                    <span>
+                      {batchDownloadProgress.current} / {batchDownloadProgress.total}
+                    </span>
+                  </div>
+                  <progress
+                    value={batchDownloadProgress.current}
+                    max={Math.max(1, batchDownloadProgress.total)}
+                    className="w-full h-2 rounded-full overflow-hidden appearance-none [&::-webkit-progress-bar]:bg-slate-100 [&::-webkit-progress-value]:bg-blue-700 [&::-moz-progress-bar]:bg-blue-700"
+                  />
+                </div>
+              )}
+
+              {batchDownloadFeedback && (
+                <div
+                  className={`p-2.5 rounded-lg border text-xs flex items-start gap-2 ${
+                    batchDownloadFeedback.type === 'ok'
+                      ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                      : 'bg-red-50 border-red-200 text-red-900'
+                  }`}
+                >
+                  {batchDownloadFeedback.type === 'ok' ? (
+                    <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0 mt-0.5" />
+                  ) : (
+                    <AlertTriangle className="w-4 h-4 text-red-700 shrink-0 mt-0.5" />
+                  )}
+                  <span>{batchDownloadFeedback.text}</span>
+                </div>
+              )}
+
+              <div className="flex flex-col-reverse sm:flex-row sm:justify-end gap-2 pt-2 border-t border-slate-100">
+                <button
+                  type="button"
+                  disabled={batchDownloadBusy}
+                  onClick={() => setBatchDownloadOpen(false)}
+                  className="w-full sm:w-auto px-3.5 py-2 text-xs font-medium text-slate-700 bg-white hover:bg-slate-100 border border-slate-200 rounded-lg cursor-pointer disabled:opacity-50"
+                >
+                  Cerrar
+                </button>
+                <button
+                  type="button"
+                  disabled={batchDownloadBusy || batchTargetEntries.length === 0}
+                  onClick={() => void handleExecuteBatchDownload()}
+                  className="w-full sm:w-auto flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-lg cursor-pointer disabled:opacity-45"
+                >
+                  {batchDownloadBusy ? (
+                    <>
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      <span>Generando...</span>
+                    </>
+                  ) : (
+                    <>
+                      <Download className="w-3.5 h-3.5" />
+                      <span>
+                        Descargar ({batchTargetEntries.length})
+                      </span>
+                    </>
+                  )}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};

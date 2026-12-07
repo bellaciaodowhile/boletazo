@@ -1,0 +1,147 @@
+import React from 'react';
+import { ChevronLeft, ChevronRight, LogOut, Menu } from 'lucide-react';
+import {
+  BoletaInforme,
+  Estudiante,
+  UserSession,
+  WorkspaceSection,
+  getSessionGrados,
+  isInicialNivel,
+} from '../types/school';
+import { GlobalStudentSearch } from './GlobalStudentSearch';
+
+export type WorkspaceTab = 'boletas' | 'editor' | 'supabase';
+
+interface HeaderBarProps {
+  session: UserSession;
+  estudiantes: Estudiante[];
+  boletas: BoletaInforme[];
+  globalSearchQuery: string;
+  onChangeGlobalSearchQuery: (q: string) => void;
+  onSelectStudentFromGlobalSearch: (student: Estudiante) => void;
+  activeTab: WorkspaceTab;
+  schoolSection: WorkspaceSection;
+  desktopSidebarOpen: boolean;
+  onToggleDesktopSidebar: () => void;
+  onOpenMobileSidebar: () => void;
+  onLogout: () => void;
+}
+
+export const HeaderBar: React.FC<HeaderBarProps> = ({
+  session,
+  estudiantes,
+  boletas,
+  globalSearchQuery,
+  onChangeGlobalSearchQuery,
+  onSelectStudentFromGlobalSearch,
+  activeTab,
+  schoolSection,
+  desktopSidebarOpen,
+  onToggleDesktopSidebar,
+  onOpenMobileSidebar,
+  onLogout,
+}) => {
+  const isAdmin = session.role === 'admin';
+  const sessionGrados = getSessionGrados(session);
+  const isSharedInicialTeacher =
+    !isAdmin &&
+    sessionGrados.length > 1 &&
+    sessionGrados.every((g) => isInicialNivel(g));
+  const teacherShortBadge = isSharedInicialTeacher
+    ? 'Ed. Inicial (1°-3° N)'
+    : session.grado ?? '';
+
+  const currentSectionLabel = (() => {
+    if (activeTab === 'editor') return 'Editar Plantilla';
+    if (activeTab === 'supabase') return 'Supabase';
+    if (schoolSection === 'indicadores') {
+      return isAdmin ? 'Indicadores por grado' : 'Indicadores del grado';
+    }
+    if (schoolSection === 'plantel_maestras') return 'Directora y Maestras';
+    if (schoolSection === 'importar_pdfs') return 'Importar PDFs';
+    if (schoolSection === 'instrumentos_beta') return 'Instrumentos (Beta)';
+    return 'Estudiantes y Boletas';
+  })();
+
+  return (
+    <header className="relative bg-white border-b border-slate-200 shrink-0 z-40">
+      <div className="h-12 lg:h-14 px-3 sm:px-4 lg:px-5 flex items-center justify-between gap-2 lg:gap-4">
+        {/* Zona 1: Control de menú lateral + Marca + Vista actual */}
+        <div className="flex items-center gap-2 min-w-0 shrink-0">
+          <button
+            type="button"
+            onClick={onOpenMobileSidebar}
+            aria-label="Abrir menú lateral"
+            className="lg:hidden p-1.5 -ml-1 text-white bg-blue-700 hover:bg-blue-800 rounded-lg cursor-pointer shrink-0 shadow-xs"
+          >
+            <Menu className="w-5 h-5" />
+          </button>
+
+          <button
+            type="button"
+            onClick={onToggleDesktopSidebar}
+            title={desktopSidebarOpen ? 'Retraer menú lateral' : 'Expandir menú lateral'}
+            aria-label={desktopSidebarOpen ? 'Retraer menú lateral' : 'Expandir menú lateral'}
+            className="hidden lg:inline-flex items-center gap-1 px-2 py-1.5 -ml-1 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-lg shadow-xs cursor-pointer shrink-0 transition-colors"
+          >
+            {desktopSidebarOpen ? (
+              <ChevronLeft className="w-4 h-4 stroke-[2.75]" />
+            ) : (
+              <ChevronRight className="w-4 h-4 stroke-[2.75]" />
+            )}
+          </button>
+
+          <span className="text-base lg:text-lg font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0">
+            Boletazo
+          </span>
+
+          <span className="text-xs font-medium text-slate-500 truncate pl-2 border-l border-slate-200">
+            {currentSectionLabel}
+          </span>
+        </div>
+
+        {/* Zona central escritorio: Buscador fijo en tiempo real disponible en todas las vistas */}
+        <div className="hidden lg:block flex-1 max-w-md min-w-[200px]">
+          <GlobalStudentSearch
+            session={session}
+            estudiantes={estudiantes}
+            boletas={boletas}
+            query={globalSearchQuery}
+            onChangeQuery={onChangeGlobalSearchQuery}
+            onSelectStudent={onSelectStudentFromGlobalSearch}
+          />
+        </div>
+
+        {/* Zona 3: Acción de sesión destacada en azul */}
+        <div className="flex items-center gap-2 shrink-0">
+          {!isAdmin && (
+            <span className="lg:hidden text-[11px] font-semibold text-blue-800 bg-blue-50 border border-blue-200 px-2 py-1 rounded-md whitespace-nowrap">
+              {teacherShortBadge}
+            </span>
+          )}
+          <button
+            type="button"
+            onClick={onLogout}
+            className="inline-flex items-center gap-1.5 px-3 sm:px-3.5 py-1.5 lg:py-2 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-lg shadow-xs transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700"
+          >
+            <LogOut className="w-3.5 h-3.5 shrink-0" />
+            <span>Cerrar sesión</span>
+          </button>
+        </div>
+      </div>
+
+      {/* Buscador fijo en tiempo real en dispositivos pequeños (< lg) */}
+      <div className="lg:hidden px-3 pb-2 pt-0.5 bg-white border-t border-slate-100">
+        <GlobalStudentSearch
+          session={session}
+          estudiantes={estudiantes}
+          boletas={boletas}
+          query={globalSearchQuery}
+          onChangeQuery={onChangeGlobalSearchQuery}
+          onSelectStudent={onSelectStudentFromGlobalSearch}
+          compactMobile
+        />
+      </div>
+    </header>
+  );
+};

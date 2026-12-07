@@ -1,0 +1,6 @@
+{
+  "name": "Pliego FPDF",
+  "description": "Editor visual de plantillas documentales sobre hojas Carta y Oficio con exportación directa a un archivo único PHP FPDF.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
