@@ -11,6 +11,7 @@ import {
   ListChecks,
   LogOut,
   ShieldCheck,
+  Sparkles,
   UserCog,
   Users,
   X,
@@ -72,14 +73,18 @@ export const AppSidebar: React.FC<AppSidebarProps> = ({
   onLogout,
 }) => {
   const isAdmin = session.role === 'admin';
+  const isExtra = session.role === 'extraacademica';
   const sessionGrados = getSessionGrados(session);
   const isSharedInicialTeacher =
     !isAdmin &&
+    !isExtra &&
     sessionGrados.length > 1 &&
     sessionGrados.every((g) => isInicialNivel(g));
-  const teacherScopeLabel = isSharedInicialTeacher
-    ? 'Educación Inicial (1er-3er Nivel)'
-    : session.grado ?? 'Sin grado asignado';
+  const teacherScopeLabel = isExtra
+    ? `${session.materiaExtraacademica ?? 'Extraacadémica'} · Todos los grados`
+    : isSharedInicialTeacher
+      ? 'Educación Inicial (1er-3er Nivel)'
+      : session.grado ?? 'Sin grado asignado';
 
   useEffect(() => {
     if (!mobileOpen) return;
@@ -132,7 +137,9 @@ export const AppSidebar: React.FC<AppSidebarProps> = ({
     const collapsedDesktop = !isMobileDrawer && !desktopOpen;
     const userBadgeClass = isAdmin
       ? 'bg-blue-700 text-white'
-      : 'bg-emerald-700 text-white';
+      : isExtra
+        ? 'bg-indigo-700 text-white'
+        : 'bg-emerald-700 text-white';
 
     return (
       <>
@@ -166,7 +173,7 @@ export const AppSidebar: React.FC<AppSidebarProps> = ({
             </button>
 
             <div
-              title={`${isAdmin ? 'Administrador' : 'Maestra'}: ${session.displayName} (@${session.usuario})${!isAdmin ? ` · ${teacherScopeLabel}` : ''}`}
+              title={`${isAdmin ? 'Administrador' : isExtra ? 'Extraacadémica' : 'Maestra'}: ${session.displayName} (@${session.usuario})${!isAdmin ? ` · ${teacherScopeLabel}` : ''}`}
               className={`w-9 h-9 rounded-lg flex items-center justify-center text-xs font-bold shrink-0 shadow-2xs ${userBadgeClass}`}
             >
               {getInitials(session.displayName)}
@@ -187,11 +194,17 @@ export const AppSidebar: React.FC<AppSidebarProps> = ({
                   <div className="flex items-center gap-1.5 min-w-0">
                     {isAdmin ? (
                       <ShieldCheck className="w-3.5 h-3.5 text-blue-700 shrink-0" />
+                    ) : isExtra ? (
+                      <Sparkles className="w-3.5 h-3.5 text-indigo-700 shrink-0" />
                     ) : (
                       <GraduationCap className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
                     )}
                     <span className="text-[11px] font-bold uppercase tracking-wide text-slate-600 truncate">
-                      {isAdmin ? 'Administrador' : 'Maestra'}
+                      {isAdmin
+                        ? 'Administrador'
+                        : isExtra
+                          ? 'Extraacadémica'
+                          : 'Maestra'}
                     </span>
                   </div>
 
@@ -251,132 +264,169 @@ export const AppSidebar: React.FC<AppSidebarProps> = ({
             collapsedDesktop ? 'px-2 py-3 space-y-2' : 'px-3 py-3 space-y-5'
           }`}
         >
-          <div className={collapsedDesktop ? 'space-y-1.5' : 'space-y-1'}>
-            {!collapsedDesktop && (
-              <div className="px-2 pb-1 text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                Gestión escolar
-              </div>
-            )}
+          {isExtra ? (
+            <div className={collapsedDesktop ? 'space-y-1.5' : 'space-y-1'}>
+              {!collapsedDesktop && (
+                <div className="px-2 pb-1 text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                  Evaluación extraacadémica
+                </div>
+              )}
 
-            {renderNavButton(
-              'Estudiantes y Boletas',
-              <Users className="w-4 h-4" />,
-              activeTab === 'boletas' && schoolSection === 'boletas' && !showBoletaHeaderEditor && !showTeacherProfileEditor,
-              () =>
-                handleAction(() => {
-                  onSelectSchoolSection('boletas');
-                }, isMobileDrawer),
-              collapsedDesktop
-            )}
-
-            {renderNavButton(
-              isAdmin ? 'Indicadores por grado' : 'Indicadores del grado',
-              <ListChecks className="w-4 h-4" />,
-              activeTab === 'boletas' && schoolSection === 'indicadores',
-              () =>
-                handleAction(() => {
-                  onSelectSchoolSection('indicadores');
-                }, isMobileDrawer),
-              collapsedDesktop
-            )}
-
-            {isAdmin && (
-              <>
-                {renderNavButton(
-                  'Directora y Maestras',
-                  <UserCog className="w-4 h-4" />,
-                  activeTab === 'boletas' && schoolSection === 'plantel_maestras',
-                  () =>
-                    handleAction(() => {
-                      onSelectSchoolSection('plantel_maestras');
-                    }, isMobileDrawer),
-                  collapsedDesktop
-                )}
-
-                {renderNavButton(
-                  'Importar PDFs (Nóminas)',
-                  <FileUp className="w-4 h-4" />,
-                  activeTab === 'boletas' && schoolSection === 'importar_pdfs',
-                  () =>
-                    handleAction(() => {
-                      onSelectSchoolSection('importar_pdfs');
-                    }, isMobileDrawer),
-                  collapsedDesktop
-                )}
-
-                {renderNavButton(
-                  'Instrumentos (Beta)',
-                  <ClipboardList className="w-4 h-4" />,
-                  activeTab === 'boletas' && schoolSection === 'instrumentos_beta',
-                  () =>
-                    handleAction(() => {
-                      onSelectSchoolSection('instrumentos_beta');
-                    }, isMobileDrawer),
-                  collapsedDesktop
-                )}
-              </>
-            )}
-          </div>
-
-          {collapsedDesktop && <div className="h-px bg-slate-200 mx-1" />}
-
-          <div className={collapsedDesktop ? 'space-y-1.5' : 'space-y-1'}>
-            {!collapsedDesktop && (
-              <div className="px-2 pb-1 text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                Configuración de boletas
-              </div>
-            )}
-
-            {renderNavButton(
-              'Encabezado y proyecto',
-              <FileText className="w-4 h-4" />,
-              activeTab === 'boletas' && showBoletaHeaderEditor,
-              () =>
-                handleAction(() => {
-                  onOpenBoletaHeaderPanel();
-                }, isMobileDrawer),
-              collapsedDesktop
-            )}
-
-            {!isAdmin &&
-              renderNavButton(
-                'Mis datos de maestra',
-                <UserCog className="w-4 h-4" />,
-                activeTab === 'boletas' && showTeacherProfileEditor,
+              {renderNavButton(
+                'Evaluar estudiantes',
+                <Users className="w-4 h-4" />,
+                schoolSection === 'extraacademica_evaluar',
                 () =>
                   handleAction(() => {
-                    onOpenTeacherProfilePanel();
+                    onSelectSchoolSection('extraacademica_evaluar');
                   }, isMobileDrawer),
                 collapsedDesktop
               )}
-          </div>
 
-          {isAdmin && (
+              {renderNavButton(
+                'Indicadores por grado',
+                <ListChecks className="w-4 h-4" />,
+                schoolSection === 'extraacademica_indicadores',
+                () =>
+                  handleAction(() => {
+                    onSelectSchoolSection('extraacademica_indicadores');
+                  }, isMobileDrawer),
+                collapsedDesktop
+              )}
+            </div>
+          ) : (
             <>
-              {collapsedDesktop && <div className="h-px bg-slate-200 mx-1" />}
               <div className={collapsedDesktop ? 'space-y-1.5' : 'space-y-1'}>
                 {!collapsedDesktop && (
                   <div className="px-2 pb-1 text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                    Plantilla y sistema
+                    Gestión escolar
                   </div>
                 )}
 
                 {renderNavButton(
-                  'Editar Plantilla',
-                  <LayoutTemplate className="w-4 h-4" />,
-                  activeTab === 'editor',
-                  () => handleAction(() => onChangeTab('editor'), isMobileDrawer),
+                  'Estudiantes y Boletas',
+                  <Users className="w-4 h-4" />,
+                  activeTab === 'boletas' &&
+                    schoolSection === 'boletas' &&
+                    !showBoletaHeaderEditor &&
+                    !showTeacherProfileEditor,
+                  () =>
+                    handleAction(() => {
+                      onSelectSchoolSection('boletas');
+                    }, isMobileDrawer),
                   collapsedDesktop
                 )}
 
                 {renderNavButton(
-                  'Supabase',
-                  <Database className="w-4 h-4" />,
-                  activeTab === 'supabase',
-                  () => handleAction(() => onChangeTab('supabase'), isMobileDrawer),
+                  isAdmin ? 'Indicadores por grado' : 'Indicadores del grado',
+                  <ListChecks className="w-4 h-4" />,
+                  activeTab === 'boletas' && schoolSection === 'indicadores',
+                  () =>
+                    handleAction(() => {
+                      onSelectSchoolSection('indicadores');
+                    }, isMobileDrawer),
                   collapsedDesktop
                 )}
+
+                {isAdmin && (
+                  <>
+                    {renderNavButton(
+                      'Directora y Maestras',
+                      <UserCog className="w-4 h-4" />,
+                      activeTab === 'boletas' && schoolSection === 'plantel_maestras',
+                      () =>
+                        handleAction(() => {
+                          onSelectSchoolSection('plantel_maestras');
+                        }, isMobileDrawer),
+                      collapsedDesktop
+                    )}
+
+                    {renderNavButton(
+                      'Importar PDFs (Nóminas)',
+                      <FileUp className="w-4 h-4" />,
+                      activeTab === 'boletas' && schoolSection === 'importar_pdfs',
+                      () =>
+                        handleAction(() => {
+                          onSelectSchoolSection('importar_pdfs');
+                        }, isMobileDrawer),
+                      collapsedDesktop
+                    )}
+
+                    {renderNavButton(
+                      'Instrumentos (Beta)',
+                      <ClipboardList className="w-4 h-4" />,
+                      activeTab === 'boletas' && schoolSection === 'instrumentos_beta',
+                      () =>
+                        handleAction(() => {
+                          onSelectSchoolSection('instrumentos_beta');
+                        }, isMobileDrawer),
+                      collapsedDesktop
+                    )}
+                  </>
+                )}
               </div>
+
+              {collapsedDesktop && <div className="h-px bg-slate-200 mx-1" />}
+
+              <div className={collapsedDesktop ? 'space-y-1.5' : 'space-y-1'}>
+                {!collapsedDesktop && (
+                  <div className="px-2 pb-1 text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                    Configuración de boletas
+                  </div>
+                )}
+
+                {renderNavButton(
+                  'Encabezado y proyecto',
+                  <FileText className="w-4 h-4" />,
+                  activeTab === 'boletas' && showBoletaHeaderEditor,
+                  () =>
+                    handleAction(() => {
+                      onOpenBoletaHeaderPanel();
+                    }, isMobileDrawer),
+                  collapsedDesktop
+                )}
+
+                {!isAdmin &&
+                  renderNavButton(
+                    'Mis datos de maestra',
+                    <UserCog className="w-4 h-4" />,
+                    activeTab === 'boletas' && showTeacherProfileEditor,
+                    () =>
+                      handleAction(() => {
+                        onOpenTeacherProfilePanel();
+                      }, isMobileDrawer),
+                    collapsedDesktop
+                  )}
+              </div>
+
+              {isAdmin && (
+                <>
+                  {collapsedDesktop && <div className="h-px bg-slate-200 mx-1" />}
+                  <div className={collapsedDesktop ? 'space-y-1.5' : 'space-y-1'}>
+                    {!collapsedDesktop && (
+                      <div className="px-2 pb-1 text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                        Plantilla y sistema
+                      </div>
+                    )}
+
+                    {renderNavButton(
+                      'Editar Plantilla',
+                      <LayoutTemplate className="w-4 h-4" />,
+                      activeTab === 'editor',
+                      () => handleAction(() => onChangeTab('editor'), isMobileDrawer),
+                      collapsedDesktop
+                    )}
+
+                    {renderNavButton(
+                      'Supabase',
+                      <Database className="w-4 h-4" />,
+                      activeTab === 'supabase',
+                      () => handleAction(() => onChangeTab('supabase'), isMobileDrawer),
+                      collapsedDesktop
+                    )}
+                  </div>
+                </>
+              )}
             </>
           )}
         </nav>

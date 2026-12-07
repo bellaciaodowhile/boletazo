@@ -5,9 +5,13 @@ import {
   GradoEscolar,
   INICIAL_NIVELES,
   Maestra,
+  MateriaExtraacademica,
+  ProfesorExtraacademica,
   compareMaestrasByGrado,
+  compareProfesoresExtraacademica,
   getMaestraGrados,
   isInicialNivel,
+  isMateriaExtraacademica,
 } from '../types/school';
 
 export const DEFAULT_ADMIN_USERNAME = 'admin';
@@ -48,7 +52,8 @@ export function isReservedAdminUsername(
 
 export function validateAdminUsername(
   rawUsuario: string,
-  existingMaestras: Maestra[]
+  existingMaestras: Maestra[],
+  existingExtraTeachers: ProfesorExtraacademica[] = []
 ): { valid: boolean; normalized: string; error?: string } {
   const normalized = normalizeAdminUsername(rawUsuario);
   if (!normalized) {
@@ -73,6 +78,16 @@ export function validateAdminUsername(
       valid: false,
       normalized,
       error: `El usuario "${normalized}" ya está asignado a la maestra ${conflict.nombre}. Elige un usuario distinto para el Administrador.`,
+    };
+  }
+  const extraConflict = existingExtraTeachers.find(
+    (p) => normalizeTeacherUsername(p.usuario ?? '') === normalized
+  );
+  if (extraConflict) {
+    return {
+      valid: false,
+      normalized,
+      error: `El usuario "${normalized}" ya está asignado a ${extraConflict.nombre} (${extraConflict.materia}). Elige un usuario distinto para el Administrador.`,
     };
   }
   return { valid: true, normalized };
@@ -116,7 +131,8 @@ export function suggestUniqueTeacherUsername(
   grado: GradoEscolar,
   existingMaestras: Maestra[],
   excludeId?: string,
-  activeAdminUsername?: string
+  activeAdminUsername?: string,
+  existingExtraTeachers: ProfesorExtraacademica[] = []
 ): string {
   const taken = new Set<string>(RESERVED_ADMIN_USERNAMES);
   const activeNorm = normalizeTeacherUsername(activeAdminUsername ?? '');
@@ -124,6 +140,10 @@ export function suggestUniqueTeacherUsername(
   for (const m of existingMaestras) {
     if (excludeId && m.id === excludeId) continue;
     const norm = normalizeTeacherUsername(m.usuario ?? '');
+    if (norm) taken.add(norm);
+  }
+  for (const p of existingExtraTeachers) {
+    const norm = normalizeTeacherUsername(p.usuario ?? '');
     if (norm) taken.add(norm);
   }
 
@@ -142,7 +162,8 @@ export function validateTeacherUsername(
   rawUsuario: string,
   existingMaestras: Maestra[],
   excludeId?: string,
-  activeAdminUsername?: string
+  activeAdminUsername?: string,
+  existingExtraTeachers: ProfesorExtraacademica[] = []
 ): { valid: boolean; normalized: string; error?: string } {
   const normalized = normalizeTeacherUsername(rawUsuario);
   if (!normalized) {
@@ -178,7 +199,177 @@ export function validateTeacherUsername(
       error: `El usuario "${normalized}" ya está asignado a ${conflict.nombre}.`,
     };
   }
+  const extraConflict = existingExtraTeachers.find(
+    (p) => normalizeTeacherUsername(p.usuario ?? '') === normalized
+  );
+  if (extraConflict) {
+    return {
+      valid: false,
+      normalized,
+      error: `El usuario "${normalized}" ya está asignado al profesor ${extraConflict.nombre} (${extraConflict.materia}).`,
+    };
+  }
   return { valid: true, normalized };
+}
+
+function materiaFallbackSlug(materia: MateriaExtraacademica): string {
+  switch (materia) {
+    case 'Robótica':
+      return 'robotica';
+    case 'Inglés':
+      return 'ingles';
+    case 'Música':
+      return 'musica';
+  }
+}
+
+export function suggestUniqueExtraTeacherUsername(
+  nombre: string,
+  materia: MateriaExtraacademica,
+  existingExtraTeachers: ProfesorExtraacademica[],
+  existingMaestras: Maestra[],
+  excludeId?: string,
+  activeAdminUsername?: string
+): string {
+  const taken = new Set<string>(RESERVED_ADMIN_USERNAMES);
+  const activeNorm = normalizeTeacherUsername(activeAdminUsername ?? '');
+  if (activeNorm) taken.add(activeNorm);
+  for (const m of existingMaestras) {
+    const norm = normalizeTeacherUsername(m.usuario ?? '');
+    if (norm) taken.add(norm);
+  }
+  for (const p of existingExtraTeachers) {
+    if (excludeId && p.id === excludeId) continue;
+    const norm = normalizeTeacherUsername(p.usuario ?? '');
+    if (norm) taken.add(norm);
+  }
+
+  const cleanedName = nombre
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/\b(prof|profa|lcda|lcdo|lic|dra|dr|maestra|docente)\b\.?/gi, ' ')
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .trim();
+  const words = cleanedName.split(/\s+/).filter((w) => w.length >= 2);
+  let base = '';
+  if (words.length >= 2) {
+    base = normalizeTeacherUsername(`${words[0]}.${words[1]}`);
+  } else if (words.length === 1) {
+    base = normalizeTeacherUsername(words[0]);
+  }
+  if (!base || isReservedAdminUsername(base, activeAdminUsername)) {
+    base = materiaFallbackSlug(materia);
+  }
+
+  if (!taken.has(base)) return base;
+
+  const withMateria = `${base}.${materiaFallbackSlug(materia)}`;
+  if (!taken.has(withMateria)) return withMateria;
+
+  let suffix = 2;
+  while (taken.has(`${base}_${suffix}`)) {
+    suffix += 1;
+  }
+  return `${base}_${suffix}`;
+}
+
+export function validateExtraTeacherUsername(
+  rawUsuario: string,
+  existingExtraTeachers: ProfesorExtraacademica[],
+  existingMaestras: Maestra[],
+  excludeId?: string,
+  activeAdminUsername?: string
+): { valid: boolean; normalized: string; error?: string } {
+  const normalized = normalizeTeacherUsername(rawUsuario);
+  if (!normalized) {
+    return {
+      valid: false,
+      normalized: '',
+      error: 'El usuario de acceso es obligatorio (usa letras o números).',
+    };
+  }
+  if (normalized.length < 3) {
+    return {
+      valid: false,
+      normalized,
+      error: 'El usuario debe tener al menos 3 caracteres.',
+    };
+  }
+  if (isReservedAdminUsername(normalized, activeAdminUsername)) {
+    return {
+      valid: false,
+      normalized,
+      error: `El usuario "${normalized}" está reservado para el Administrador.`,
+    };
+  }
+  const extraConflict = existingExtraTeachers.find(
+    (p) =>
+      p.id !== excludeId &&
+      normalizeTeacherUsername(p.usuario ?? '') === normalized
+  );
+  if (extraConflict) {
+    return {
+      valid: false,
+      normalized,
+      error: `El usuario "${normalized}" ya está asignado a ${extraConflict.nombre} (${extraConflict.materia}).`,
+    };
+  }
+  const maestraConflict = existingMaestras.find(
+    (m) => normalizeTeacherUsername(m.usuario ?? '') === normalized
+  );
+  if (maestraConflict) {
+    return {
+      valid: false,
+      normalized,
+      error: `El usuario "${normalized}" ya está asignado a la maestra ${maestraConflict.nombre}.`,
+    };
+  }
+  return { valid: true, normalized };
+}
+
+export function normalizeExistingProfesoresExtraSafe(
+  profesores: ProfesorExtraacademica[],
+  existingMaestras: Maestra[],
+  activeAdminUsername?: string
+): ProfesorExtraacademica[] {
+  const used = new Set<string>(RESERVED_ADMIN_USERNAMES);
+  const activeNorm = normalizeTeacherUsername(activeAdminUsername ?? '');
+  if (activeNorm) used.add(activeNorm);
+  for (const m of existingMaestras) {
+    const norm = normalizeTeacherUsername(m.usuario ?? '');
+    if (norm) used.add(norm);
+  }
+
+  const result: ProfesorExtraacademica[] = [];
+  for (const p of profesores) {
+    const materia: MateriaExtraacademica = isMateriaExtraacademica(p.materia)
+      ? p.materia
+      : 'Robótica';
+    const rawNorm = normalizeTeacherUsername(p.usuario ?? '');
+    let finalUser = rawNorm;
+    if (!finalUser || used.has(finalUser)) {
+      finalUser = suggestUniqueExtraTeacherUsername(
+        p.nombre,
+        materia,
+        result,
+        existingMaestras,
+        p.id,
+        activeAdminUsername
+      );
+    }
+    used.add(finalUser);
+    result.push({
+      id: p.id,
+      nombre: p.nombre.trim() || `Profesor de ${materia}`,
+      materia,
+      usuario: finalUser,
+      activa: p.activa === undefined ? true : Boolean(p.activa),
+      createdAt: p.createdAt || new Date().toISOString(),
+    });
+  }
+
+  return result.sort(compareProfesoresExtraacademica);
 }
 
 export function parseGradosField(

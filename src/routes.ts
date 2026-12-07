@@ -1,4 +1,11 @@
-import { GRADOS_ESCOLARES, GradoEscolar, UserSession, WorkspaceSection, hasSessionGradeAccess } from './types/school';
+import {
+  GRADOS_ESCOLARES,
+  GradoEscolar,
+  UserSession,
+  WorkspaceSection,
+  hasSessionGradeAccess,
+  isMateriaExtraacademica,
+} from './types/school';
 import type { WorkspaceTab } from './components/HeaderBar';
 
 export const APP_ROUTES = {
@@ -14,6 +21,8 @@ export const APP_ROUTES = {
   plantilla: '/plantilla',
   editorLegacy: '/editor',
   supabase: '/supabase',
+  extraEvaluar: '/extraacademica/evaluar',
+  extraIndicadores: '/extraacademica/indicadores',
 } as const;
 
 export const GRADO_TO_SLUG: Record<GradoEscolar, string> = {
@@ -46,6 +55,24 @@ export function getIndicadoresRoute(grado?: GradoEscolar | null): string {
   return `${APP_ROUTES.indicadores}/${GRADO_TO_SLUG[grado]}`;
 }
 
+export function getExtraEvaluarRoute(
+  grado?: GradoEscolar | null,
+  studentId?: string | null
+): string {
+  const base = grado
+    ? `${APP_ROUTES.extraEvaluar}/${GRADO_TO_SLUG[grado]}`
+    : APP_ROUTES.extraEvaluar;
+  if (studentId) {
+    return `${base}?student=${encodeURIComponent(studentId)}`;
+  }
+  return base;
+}
+
+export function getExtraIndicadoresRoute(grado?: GradoEscolar | null): string {
+  if (!grado) return APP_ROUTES.extraIndicadores;
+  return `${APP_ROUTES.extraIndicadores}/${GRADO_TO_SLUG[grado]}`;
+}
+
 export type ParsedRoute =
   | { kind: 'root' }
   | { kind: 'login' }
@@ -66,6 +93,16 @@ export type ParsedRoute =
   | { kind: 'instrumentos' }
   | { kind: 'plantilla'; isLegacyAlias?: boolean }
   | { kind: 'supabase' }
+  | {
+      kind: 'extra_evaluar';
+      grado: GradoEscolar | null;
+      invalidSlug: boolean;
+    }
+  | {
+      kind: 'extra_indicadores';
+      grado: GradoEscolar | null;
+      invalidSlug: boolean;
+    }
   | { kind: 'not_found' };
 
 export function parseAppRoute(pathname: string): ParsedRoute {
@@ -151,6 +188,42 @@ export function parseAppRoute(pathname: string): ParsedRoute {
     };
   }
 
+  if (cleaned === APP_ROUTES.extraEvaluar) {
+    return { kind: 'extra_evaluar', grado: null, invalidSlug: false };
+  }
+
+  if (cleaned.startsWith(`${APP_ROUTES.extraEvaluar}/`)) {
+    const slug = cleaned.slice(`${APP_ROUTES.extraEvaluar}/`.length).toLowerCase();
+    if (!slug || slug.includes('/')) {
+      return { kind: 'extra_evaluar', grado: null, invalidSlug: true };
+    }
+    const grado = SLUG_TO_GRADO[slug];
+    return {
+      kind: 'extra_evaluar',
+      grado: grado ?? null,
+      invalidSlug: !grado,
+    };
+  }
+
+  if (cleaned === APP_ROUTES.extraIndicadores) {
+    return { kind: 'extra_indicadores', grado: null, invalidSlug: false };
+  }
+
+  if (cleaned.startsWith(`${APP_ROUTES.extraIndicadores}/`)) {
+    const slug = cleaned
+      .slice(`${APP_ROUTES.extraIndicadores}/`.length)
+      .toLowerCase();
+    if (!slug || slug.includes('/')) {
+      return { kind: 'extra_indicadores', grado: null, invalidSlug: true };
+    }
+    const grado = SLUG_TO_GRADO[slug];
+    return {
+      kind: 'extra_indicadores',
+      grado: grado ?? null,
+      invalidSlug: !grado,
+    };
+  }
+
   if (cleaned === APP_ROUTES.directoraMaestras) {
     return { kind: 'directora_maestras' };
   }
@@ -186,6 +259,10 @@ export function getRouteForWorkspace(
   if (tab === 'editor') return APP_ROUTES.plantilla;
   if (tab === 'supabase') return APP_ROUTES.supabase;
   switch (section) {
+    case 'extraacademica_evaluar':
+      return getExtraEvaluarRoute(grado);
+    case 'extraacademica_indicadores':
+      return getExtraIndicadoresRoute(grado);
     case 'indicadores':
       return getIndicadoresRoute(grado);
     case 'plantel_maestras':
@@ -200,12 +277,19 @@ export function getRouteForWorkspace(
   }
 }
 
+export function getDefaultRouteForSession(session: UserSession): string {
+  return session.role === 'extraacademica'
+    ? APP_ROUTES.extraEvaluar
+    : APP_ROUTES.boletas;
+}
+
 export function sanitizePostLoginRedirect(
   rawRedirect: string | null | undefined,
   session: UserSession
 ): string {
+  const fallback = getDefaultRouteForSession(session);
   if (!rawRedirect || !rawRedirect.startsWith('/') || rawRedirect.startsWith('//')) {
-    return APP_ROUTES.boletas;
+    return fallback;
   }
   const cleanPath = rawRedirect.split('?')[0].split('#')[0];
   const parsed = parseAppRoute(cleanPath);
@@ -215,6 +299,20 @@ export function sanitizePostLoginRedirect(
     parsed.kind === 'login' ||
     parsed.kind === 'not_found'
   ) {
+    return fallback;
+  }
+
+  if (session.role === 'extraacademica') {
+    if (parsed.kind === 'extra_evaluar') {
+      return parsed.invalidSlug ? APP_ROUTES.extraEvaluar : cleanPath;
+    }
+    if (parsed.kind === 'extra_indicadores') {
+      return parsed.invalidSlug ? APP_ROUTES.extraIndicadores : cleanPath;
+    }
+    return APP_ROUTES.extraEvaluar;
+  }
+
+  if (parsed.kind === 'extra_evaluar' || parsed.kind === 'extra_indicadores') {
     return APP_ROUTES.boletas;
   }
 
@@ -254,11 +352,24 @@ export function sanitizePostLoginRedirect(
     : cleanPath;
 }
 
-export function getRouteDocumentTitle(parsed: ParsedRoute, authenticated: boolean): string {
+export function getRouteDocumentTitle(
+  parsed: ParsedRoute,
+  authenticated: boolean,
+  session?: UserSession | null
+): string {
   if (!authenticated || parsed.kind === 'login') {
     return 'Iniciar sesión — Boletazo';
   }
+  const extraMateria = session?.materiaExtraacademica;
   switch (parsed.kind) {
+    case 'extra_evaluar':
+      return extraMateria
+        ? `Evaluación ${extraMateria}${parsed.grado ? ` (${parsed.grado})` : ''} — Boletazo`
+        : 'Evaluación Extraacadémica — Boletazo';
+    case 'extra_indicadores':
+      return extraMateria
+        ? `Indicadores ${extraMateria}${parsed.grado ? ` (${parsed.grado})` : ''} — Boletazo`
+        : 'Indicadores Extraacadémica — Boletazo';
     case 'boletas':
       if (parsed.showHeaderPanel) return 'Encabezado y proyecto — Boletazo';
       if (parsed.showTeacherProfilePanel) return 'Mis datos — Boletazo';
@@ -294,19 +405,33 @@ export function loadStoredSession(): UserSession | null {
     if (!raw) return null;
     const parsed = JSON.parse(raw) as Partial<UserSession>;
     if (
-      (parsed.role === 'admin' || parsed.role === 'teacher') &&
       typeof parsed.usuario === 'string' &&
       parsed.usuario.trim().length > 0 &&
       typeof parsed.displayName === 'string'
     ) {
-      return {
-        role: parsed.role,
-        displayName: parsed.displayName,
-        usuario: parsed.usuario,
-        grado: parsed.grado ?? null,
-        grados: Array.isArray(parsed.grados) ? parsed.grados : undefined,
-        maestraId: parsed.maestraId,
-      };
+      if (parsed.role === 'admin' || parsed.role === 'teacher') {
+        return {
+          role: parsed.role,
+          displayName: parsed.displayName,
+          usuario: parsed.usuario,
+          grado: parsed.grado ?? null,
+          grados: Array.isArray(parsed.grados) ? parsed.grados : undefined,
+          maestraId: parsed.maestraId,
+        };
+      }
+      if (
+        parsed.role === 'extraacademica' &&
+        isMateriaExtraacademica(parsed.materiaExtraacademica)
+      ) {
+        return {
+          role: 'extraacademica',
+          displayName: parsed.displayName,
+          usuario: parsed.usuario,
+          grado: null,
+          materiaExtraacademica: parsed.materiaExtraacademica,
+          extraTeacherId: parsed.extraTeacherId,
+        };
+      }
     }
     return null;
   } catch {

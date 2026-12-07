@@ -42,16 +42,26 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
   onLogout,
 }) => {
   const isAdmin = session.role === 'admin';
+  const isExtra = session.role === 'extraacademica';
   const sessionGrados = getSessionGrados(session);
   const isSharedInicialTeacher =
     !isAdmin &&
+    !isExtra &&
     sessionGrados.length > 1 &&
     sessionGrados.every((g) => isInicialNivel(g));
-  const teacherShortBadge = isSharedInicialTeacher
-    ? 'Ed. Inicial (1°-3° N)'
-    : session.grado ?? '';
+  const teacherShortBadge = isExtra
+    ? `Extra · ${session.materiaExtraacademica ?? 'Área'}`
+    : isSharedInicialTeacher
+      ? 'Ed. Inicial (1°-3° N)'
+      : session.grado ?? '';
 
   const currentSectionLabel = (() => {
+    if (isExtra) {
+      const area = session.materiaExtraacademica ?? 'Extraacadémica';
+      return schoolSection === 'extraacademica_indicadores'
+        ? `Indicadores · ${area}`
+        : `Evaluación · ${area}`;
+    }
     if (activeTab === 'editor') return 'Editar Plantilla';
     if (activeTab === 'supabase') return 'Supabase';
     if (schoolSection === 'indicadores') {

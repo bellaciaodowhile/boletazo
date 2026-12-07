@@ -10,15 +10,20 @@ import {
 import { CanvasWorkspace } from './components/CanvasWorkspace';
 import { ClearDatabaseModal } from './components/ClearDatabaseModal';
 import { DeveloperFooter } from './components/DeveloperFooter';
+import { ExtraacademicaWorkspaceView } from './components/ExtraacademicaWorkspaceView';
 import { FormatToolbar } from './components/FormatToolbar';
 import { HeaderBar, WorkspaceTab } from './components/HeaderBar';
 import { InspectorSidebar } from './components/InspectorSidebar';
 import { PhpExportModal } from './components/PhpExportModal';
 import { SchoolBoletasView } from './components/SchoolBoletasView';
+import { SaveStatusToast, SaveToastState } from './components/SaveStatusToast';
 import { SupabaseConfigView } from './components/SupabaseConfigView';
 import { TemplatesModal } from './components/TemplatesModal';
 import {
   APP_ROUTES,
+  getDefaultRouteForSession,
+  getExtraEvaluarRoute,
+  getExtraIndicadoresRoute,
   getGradeBoletasRoute,
   getIndicadoresRoute,
   getRouteDocumentTitle,
@@ -35,6 +40,7 @@ import {
   clearDatabaseInSupabase,
   fetchAdminUsuarioFromSupabase,
   fetchMaestrasFromSupabase,
+  fetchProfesoresExtraacademicaFromSupabase,
   fetchSchoolStateFromSupabase,
   getEnvSupabaseConfig,
   isSupabaseConfigured,
@@ -45,10 +51,13 @@ import {
   pushConfiguracionPlantelStrict,
   pushEstudianteAndBoleta,
   pushEstudiantesBatch,
+  pushExtraacademicaEvaluacionesToSupabase,
+  pushExtraacademicaIndicadoresToSupabase,
   pushIndicadoresBancoToSupabase,
   pushInstrumentoEvaluacion,
   pushMaestra,
   pushMaestrasBatch,
+  pushProfesoresExtraacademicaToSupabase,
   removeEstudianteFromSupabase,
   removeInstrumentoEvaluacionFromSupabase,
   removeMaestraFromSupabase,
@@ -62,24 +71,33 @@ import {
   BoletaInforme,
   ConfiguracionPlantel,
   Estudiante,
+  ExtraacademicaEvaluacionesMap,
+  ExtraacademicaIndicadoresBanco,
   GRADOS_ESCOLARES,
   GradoEscolar,
   INICIAL_NIVELES,
   IndicadorBase,
   IndicadorEvaluado,
+  IndicadorNivel,
   InstrumentoEvaluacion,
   Maestra,
+  MateriaExtraacademica,
+  ProfesorExtraacademica,
   SchoolDatabaseState,
   SupabaseConnectionConfig,
   UserSession,
   WorkspaceSection,
   compareEstudiantesByGradoAndName,
   compareMaestrasByGrado,
+  compareProfesoresExtraacademica,
+  doesIndicatorApplyToStudent,
   getGradoOrderIndex,
   getMaestraGrados,
   getSessionGrados,
   hasSessionGradeAccess,
   isInicialNivel,
+  isMateriaExtraacademica,
+  normalizeEstudianteIds,
   normalizeIndicadorVineta,
 } from './types/school';
 import {
@@ -120,11 +138,13 @@ import {
   isReservedAdminUsername,
   normalizeAdminUsername,
   normalizeExistingMaestrasSafe,
+  normalizeExistingProfesoresExtraSafe,
   normalizeTeacherUsername,
   parseGradosField,
   reconcileAndRepairMaestras,
   suggestUniqueTeacherUsername,
   validateAdminUsername,
+  validateExtraTeacherUsername,
   validateTeacherUsername,
 } from './utils/teacherAccounts';
 
@@ -334,6 +354,11 @@ function migrateLegacySchoolState(
     state.maestras,
     normalizedAdminUser
   );
+  const nextProfesoresExtra = normalizeExistingProfesoresExtraSafe(
+    state.profesoresExtraacademica ?? [],
+    nextMaestras,
+    normalizedAdminUser
+  ).sort(compareProfesoresExtraacademica);
 
   const nextEstudiantes = state.estudiantes
     .map((e, idx) => ({
@@ -356,6 +381,9 @@ function migrateLegacySchoolState(
     ...state,
     configuracionPlantel: nextPlantel,
     maestras: nextMaestras,
+    profesoresExtraacademica: nextProfesoresExtra,
+    extraacademicaIndicadoresBanco: state.extraacademicaIndicadoresBanco ?? {},
+    extraacademicaEvaluaciones: state.extraacademicaEvaluaciones ?? {},
     estudiantes: nextEstudiantes,
     boletas: nextBoletas,
     plantillaActiva,
@@ -376,29 +404,31 @@ function reconcileBoletasWithIndicadoresBanco(
       return b;
     }
 
-    const mapped: IndicadorEvaluado[] = gradeBank.map((base) => {
-      const normBaseDesc = base.descripcion.trim().replace(/\s+/g, ' ').toLowerCase();
-      const existingById = b.indicadores.find((i) => i.id === base.id);
-      const existingByAreaAndDesc =
-        existingById ??
-        b.indicadores.find(
-          (i) =>
-            i.area.trim().toLowerCase() === base.area.trim().toLowerCase() &&
-            i.descripcion.trim().replace(/\s+/g, ' ').toLowerCase() === normBaseDesc
-        );
-      const existingByDesc =
-        existingByAreaAndDesc ??
-        b.indicadores.find(
-          (i) => i.descripcion.trim().replace(/\s+/g, ' ').toLowerCase() === normBaseDesc
-        );
-      return {
-        id: base.id,
-        area: base.area,
-        descripcion: base.descripcion,
-        nivel: existingByDesc?.nivel ?? '',
-        vineta: normalizeIndicadorVineta(base.vineta),
-      };
-    });
+    const mapped: IndicadorEvaluado[] = gradeBank
+      .filter((base) => doesIndicatorApplyToStudent(base, b.estudianteId))
+      .map((base) => {
+        const normBaseDesc = base.descripcion.trim().replace(/\s+/g, ' ').toLowerCase();
+        const existingById = b.indicadores.find((i) => i.id === base.id);
+        const existingByAreaAndDesc =
+          existingById ??
+          b.indicadores.find(
+            (i) =>
+              i.area.trim().toLowerCase() === base.area.trim().toLowerCase() &&
+              i.descripcion.trim().replace(/\s+/g, ' ').toLowerCase() === normBaseDesc
+          );
+        const existingByDesc =
+          existingByAreaAndDesc ??
+          b.indicadores.find(
+            (i) => i.descripcion.trim().replace(/\s+/g, ' ').toLowerCase() === normBaseDesc
+          );
+        return {
+          id: base.id,
+          area: base.area,
+          descripcion: base.descripcion,
+          nivel: existingByDesc?.nivel ?? '',
+          vineta: normalizeIndicadorVineta(base.vineta),
+        };
+      });
 
     const isSame =
       mapped.length === b.indicadores.length &&
@@ -456,7 +486,7 @@ export default function App() {
   }, [session]);
 
   useEffect(() => {
-    document.title = getRouteDocumentTitle(parsedRoute, Boolean(session));
+    document.title = getRouteDocumentTitle(parsedRoute, Boolean(session), session);
   }, [parsedRoute, session]);
 
   // Configuración de Supabase (desde .env o configurable en sesión)
@@ -516,10 +546,162 @@ export default function App() {
   const lastRemoteTemplateJsonRef = useRef<string | null>(null);
   const studentBoletaInFlightRef = useRef<Set<string>>(new Set());
   const studentBoletaPendingRef = useRef<Set<string>>(new Set());
+  const studentBoletaPromiseMapRef = useRef<
+    Map<string, Promise<{ ok: boolean; error?: string }>>
+  >(new Map());
   const bankSavePromiseRef = useRef<Promise<{ ok: boolean; error?: string }> | null>(
     null
   );
   const bankPendingGradesRef = useRef<Set<GradoEscolar>>(new Set());
+
+  const [saveToast, setSaveToast] = useState<SaveToastState>({
+    status: 'idle',
+    message: '',
+  });
+  const activeSavesCountRef = useRef<number>(0);
+  const pendingDebounceTimersRef = useRef<Map<string, number>>(new Map());
+  const saveToastDismissTimerRef = useRef<number | null>(null);
+  const hasPendingSaveErrorRef = useRef<string | null>(null);
+  const lastSuccessSaveMsgRef = useRef<string>('Guardado correctamente');
+
+  const clearSaveToastDismissTimer = useCallback(() => {
+    if (saveToastDismissTimerRef.current !== null) {
+      window.clearTimeout(saveToastDismissTimerRef.current);
+      saveToastDismissTimerRef.current = null;
+    }
+  }, []);
+
+  const dismissSaveToast = useCallback(() => {
+    clearSaveToastDismissTimer();
+    hasPendingSaveErrorRef.current = null;
+    setSaveToast({ status: 'idle', message: '' });
+  }, [clearSaveToastDismissTimer]);
+
+  const beginSaveFeedback = useCallback(
+    (savingMsg = 'Guardando cambios...') => {
+      clearSaveToastDismissTimer();
+      hasPendingSaveErrorRef.current = null;
+      setSaveToast({ status: 'saving', message: savingMsg });
+    },
+    [clearSaveToastDismissTimer]
+  );
+
+  const finalizeSaveFeedbackIfIdle = useCallback(
+    (successMsg?: string) => {
+      if (successMsg) {
+        lastSuccessSaveMsgRef.current = successMsg;
+      }
+      if (
+        activeSavesCountRef.current > 0 ||
+        pendingDebounceTimersRef.current.size > 0
+      ) {
+        return;
+      }
+      clearSaveToastDismissTimer();
+      const errMsg = hasPendingSaveErrorRef.current;
+      hasPendingSaveErrorRef.current = null;
+      if (errMsg) {
+        setSaveToast({ status: 'error', message: errMsg });
+        return;
+      }
+      setSaveToast({
+        status: 'saved',
+        message: successMsg || lastSuccessSaveMsgRef.current || 'Guardado correctamente',
+      });
+      saveToastDismissTimerRef.current = window.setTimeout(() => {
+        saveToastDismissTimerRef.current = null;
+        setSaveToast((cur) =>
+          cur.status === 'saved' ? { status: 'idle', message: '' } : cur
+        );
+      }, 2400);
+    },
+    [clearSaveToastDismissTimer]
+  );
+
+  const runTrackedSave = useCallback(
+    async <T,>(
+      task: () => Promise<T>,
+      isOk: (res: T) => boolean,
+      opts?: {
+        savingMsg?: string;
+        successMsg?: string;
+        getError?: (res: T) => string | undefined;
+      }
+    ): Promise<T> => {
+      beginSaveFeedback(opts?.savingMsg ?? 'Guardando cambios...');
+      activeSavesCountRef.current += 1;
+      try {
+        const res = await task();
+        if (!isOk(res)) {
+          hasPendingSaveErrorRef.current =
+            opts?.getError?.(res) ?? 'No se pudieron guardar los cambios.';
+        }
+        return res;
+      } catch (err) {
+        hasPendingSaveErrorRef.current =
+          err instanceof Error ? err.message : 'Error inesperado al guardar.';
+        throw err;
+      } finally {
+        activeSavesCountRef.current = Math.max(0, activeSavesCountRef.current - 1);
+        finalizeSaveFeedbackIfIdle(opts?.successMsg ?? 'Guardado correctamente');
+      }
+    },
+    [beginSaveFeedback, finalizeSaveFeedbackIfIdle]
+  );
+
+  const scheduleDebouncedSave = useCallback(
+    (
+      key: string,
+      delayMs: number,
+      task: () => Promise<{ ok: boolean; error?: string }>,
+      opts?: { savingMsg?: string; successMsg?: string }
+    ) => {
+      const existingTimer = pendingDebounceTimersRef.current.get(key);
+      if (existingTimer !== undefined) {
+        window.clearTimeout(existingTimer);
+      }
+      if (opts?.successMsg) {
+        lastSuccessSaveMsgRef.current = opts.successMsg;
+      }
+      beginSaveFeedback(opts?.savingMsg ?? 'Guardando cambios...');
+      const timer = window.setTimeout(() => {
+        pendingDebounceTimersRef.current.delete(key);
+        activeSavesCountRef.current += 1;
+        void task()
+          .then((res) => {
+            if (!res.ok) {
+              hasPendingSaveErrorRef.current =
+                res.error ?? 'No se pudieron guardar los cambios.';
+            }
+          })
+          .catch((err) => {
+            hasPendingSaveErrorRef.current =
+              err instanceof Error ? err.message : 'Error inesperado al guardar.';
+          })
+          .finally(() => {
+            activeSavesCountRef.current = Math.max(
+              0,
+              activeSavesCountRef.current - 1
+            );
+            finalizeSaveFeedbackIfIdle(
+              opts?.successMsg ?? 'Guardado correctamente'
+            );
+          });
+      }, delayMs);
+      pendingDebounceTimersRef.current.set(key, timer);
+    },
+    [beginSaveFeedback, finalizeSaveFeedbackIfIdle]
+  );
+
+  useEffect(() => {
+    return () => {
+      clearSaveToastDismissTimer();
+      for (const timer of pendingDebounceTimersRef.current.values()) {
+        window.clearTimeout(timer);
+      }
+      pendingDebounceTimersRef.current.clear();
+    };
+  }, [clearSaveToastDismissTimer]);
 
   // Persistencia local automática del estado escolar y plantilla activa
   useEffect(() => {
@@ -553,6 +735,10 @@ export default function App() {
         lastRemoteTemplateJsonRef.current =
           fetchedJson === migratedJson ? migratedJson : null;
         setSchoolState((prev) => {
+          const isRemoteEmpty =
+            fetched.estudiantes.length === 0 &&
+            fetched.boletas.length === 0 &&
+            fetched.maestras.length === 0;
           const resolvedBanco: Partial<Record<GradoEscolar, IndicadorBase[]>> | undefined =
             fetched.indicadoresBanco !== undefined
               ? fetched.indicadoresBanco
@@ -562,6 +748,24 @@ export default function App() {
           const next = reconcileBoletasWithIndicadoresBanco({
             ...migrated,
             indicadoresBanco: resolvedBanco,
+            profesoresExtraacademica:
+              fetched.profesoresExtraacademica !== undefined
+                ? migrated.profesoresExtraacademica
+                : isRemoteEmpty
+                  ? []
+                  : prev.profesoresExtraacademica ?? [],
+            extraacademicaIndicadoresBanco:
+              fetched.extraacademicaIndicadoresBanco !== undefined
+                ? fetched.extraacademicaIndicadoresBanco
+                : fetched.estudiantes.length === 0 && fetched.boletas.length === 0
+                  ? {}
+                  : prev.extraacademicaIndicadoresBanco ?? {},
+            extraacademicaEvaluaciones:
+              fetched.extraacademicaEvaluaciones !== undefined
+                ? fetched.extraacademicaEvaluaciones
+                : fetched.estudiantes.length === 0 && fetched.boletas.length === 0
+                  ? {}
+                  : prev.extraacademicaEvaluaciones ?? {},
             instrumentosEvaluacion:
               fetched.instrumentosEvaluacion !== undefined
                 ? fetched.instrumentosEvaluacion
@@ -588,18 +792,30 @@ export default function App() {
     if (serialized === lastRemoteTemplateJsonRef.current) {
       return;
     }
-    const timer = window.setTimeout(() => {
-      void pushActiveTemplateToSupabase(supabaseConfig, doc).then((res) => {
+    scheduleDebouncedSave(
+      'active_template',
+      650,
+      async () => {
+        const res = await pushActiveTemplateToSupabase(supabaseConfig, doc);
         if (res.ok) {
           lastRemoteTemplateJsonRef.current = serialized;
           setTemplateSaveError(null);
-        } else if (res.error) {
+          return { ok: true };
+        }
+        if (res.error) {
           setTemplateSaveError(res.error);
         }
-      });
-    }, 650);
-    return () => window.clearTimeout(timer);
-  }, [doc, session?.role, supabaseReady, supabaseConfig]);
+        return {
+          ok: false,
+          error: res.error ?? 'No se pudo guardar la plantilla en Supabase.',
+        };
+      },
+      {
+        savingMsg: 'Guardando plantilla...',
+        successMsg: 'Guardado correctamente',
+      }
+    );
+  }, [doc, session?.role, supabaseReady, supabaseConfig, scheduleDebouncedSave]);
 
   // Estado de navegación derivado directamente de la URL + refuerzo de rol
   const effectiveTab: WorkspaceTab = useMemo(() => {
@@ -615,6 +831,11 @@ export default function App() {
 
   const schoolSection: WorkspaceSection = useMemo(() => {
     if (!session) return 'boletas';
+    if (session.role === 'extraacademica') {
+      return parsedRoute.kind === 'extra_indicadores'
+        ? 'extraacademica_indicadores'
+        : 'extraacademica_evaluar';
+    }
     switch (parsedRoute.kind) {
       case 'indicadores':
         return 'indicadores';
@@ -630,7 +851,9 @@ export default function App() {
   }, [session, parsedRoute]);
 
   const showBoletaHeaderEditor =
-    parsedRoute.kind === 'boletas' && parsedRoute.showHeaderPanel;
+    session?.role !== 'extraacademica' &&
+    parsedRoute.kind === 'boletas' &&
+    parsedRoute.showHeaderPanel;
   const showTeacherProfileEditor =
     session?.role === 'teacher' &&
     parsedRoute.kind === 'boletas' &&
@@ -648,6 +871,16 @@ export default function App() {
       : null;
   const routeBankGrade: GradoEscolar | null =
     parsedRoute.kind === 'indicadores' ? parsedRoute.grado : null;
+  const extraRouteGrado: GradoEscolar | null =
+    parsedRoute.kind === 'extra_evaluar' ||
+    parsedRoute.kind === 'extra_indicadores'
+      ? parsedRoute.grado
+      : null;
+  const extraRouteStudentId: string | null = useMemo(() => {
+    if (parsedRoute.kind !== 'extra_evaluar') return null;
+    const param = new URLSearchParams(location.search).get('student');
+    return param && param.trim() ? param.trim() : null;
+  }, [parsedRoute.kind, location.search]);
 
   // Redirecciones automáticas según autenticación, rol y validez de ruta
   useEffect(() => {
@@ -671,6 +904,50 @@ export default function App() {
       navigate(sanitizePostLoginRedirect(redirectParam, session), {
         replace: true,
       });
+      return;
+    }
+
+    // Aislamiento estricto para profesores de extraacadémica (nunca ven boletas ni vistas de plantel)
+    if (session.role === 'extraacademica') {
+      if (
+        parsedRoute.kind !== 'extra_evaluar' &&
+        parsedRoute.kind !== 'extra_indicadores'
+      ) {
+        navigate(APP_ROUTES.extraEvaluar, { replace: true });
+        return;
+      }
+      if (parsedRoute.invalidSlug) {
+        navigate(
+          parsedRoute.kind === 'extra_indicadores'
+            ? APP_ROUTES.extraIndicadores
+            : APP_ROUTES.extraEvaluar,
+          { replace: true }
+        );
+        return;
+      }
+      if (
+        remoteBootReady &&
+        parsedRoute.kind === 'extra_evaluar' &&
+        extraRouteStudentId &&
+        schoolState.estudiantes.length > 0
+      ) {
+        const targetStudent = schoolState.estudiantes.find(
+          (e) => e.id === extraRouteStudentId
+        );
+        if (!targetStudent) {
+          navigate(getExtraEvaluarRoute(parsedRoute.grado ?? undefined), {
+            replace: true,
+          });
+        }
+      }
+      return;
+    }
+
+    if (
+      parsedRoute.kind === 'extra_evaluar' ||
+      parsedRoute.kind === 'extra_indicadores'
+    ) {
+      navigate(APP_ROUTES.boletas, { replace: true });
       return;
     }
 
@@ -1013,53 +1290,66 @@ export default function App() {
 
   // Cola serializada y coalescente por estudiante para evitar carreras al evaluar indicadores
   const enqueueStudentAndBoletaSave = useCallback(
-    async (studentId: string) => {
-      if (!supabaseReady) return;
+    (studentId: string): Promise<{ ok: boolean; error?: string }> => {
+      if (!supabaseReady) return Promise.resolve({ ok: true });
       if (studentBoletaInFlightRef.current.has(studentId)) {
         studentBoletaPendingRef.current.add(studentId);
-        return;
+        return (
+          studentBoletaPromiseMapRef.current.get(studentId) ??
+          Promise.resolve({ ok: true })
+        );
       }
 
       studentBoletaInFlightRef.current.add(studentId);
-      try {
-        while (true) {
-          studentBoletaPendingRef.current.delete(studentId);
-          const latest = schoolStateRef.current;
-          const student = latest.estudiantes.find((e) => e.id === studentId);
-          const boleta = latest.boletas.find((b) => b.estudianteId === studentId);
+      const promise = (async (): Promise<{ ok: boolean; error?: string }> => {
+        let lastError: string | undefined;
+        try {
+          while (true) {
+            studentBoletaPendingRef.current.delete(studentId);
+            const latest = schoolStateRef.current;
+            const student = latest.estudiantes.find((e) => e.id === studentId);
+            const boleta = latest.boletas.find((b) => b.estudianteId === studentId);
 
-          if (student && boleta) {
-            const res = await pushEstudianteAndBoleta(
-              supabaseConfig,
-              student,
-              boleta
-            );
-            if (!res.ok) {
-              setSupabaseSyncError(
-                res.error ??
-                  'No se pudo guardar la evaluación del estudiante en Supabase.'
+            if (student && boleta) {
+              const res = await pushEstudianteAndBoleta(
+                supabaseConfig,
+                student,
+                boleta
               );
-            } else {
-              setSupabaseSyncError(null);
+              if (!res.ok) {
+                lastError =
+                  res.error ??
+                  'No se pudo guardar la evaluación del estudiante en Supabase.';
+                setSupabaseSyncError(lastError);
+              } else {
+                lastError = undefined;
+                setSupabaseSyncError(null);
+              }
+            } else if (student) {
+              const res = await pushEstudiantesBatch(supabaseConfig, [student]);
+              if (!res.ok) {
+                lastError =
+                  res.error ?? 'No se pudo guardar el estudiante en Supabase.';
+                setSupabaseSyncError(lastError);
+              } else {
+                lastError = undefined;
+                setSupabaseSyncError(null);
+              }
             }
-          } else if (student) {
-            const res = await pushEstudiantesBatch(supabaseConfig, [student]);
-            if (!res.ok) {
-              setSupabaseSyncError(
-                res.error ?? 'No se pudo guardar el estudiante en Supabase.'
-              );
-            } else {
-              setSupabaseSyncError(null);
+
+            if (!studentBoletaPendingRef.current.has(studentId)) {
+              break;
             }
           }
-
-          if (!studentBoletaPendingRef.current.has(studentId)) {
-            break;
-          }
+          return lastError ? { ok: false, error: lastError } : { ok: true };
+        } finally {
+          studentBoletaInFlightRef.current.delete(studentId);
+          studentBoletaPromiseMapRef.current.delete(studentId);
         }
-      } finally {
-        studentBoletaInFlightRef.current.delete(studentId);
-      }
+      })();
+
+      studentBoletaPromiseMapRef.current.set(studentId, promise);
+      return promise;
     },
     [supabaseReady, supabaseConfig]
   );
@@ -1079,17 +1369,28 @@ export default function App() {
     };
     schoolStateRef.current = nextState;
     setSchoolState(nextState);
-    if (supabaseReady) {
-      void pushConfiguracionPlantelStrict(supabaseConfig, nextPlantel).then((res) => {
+    scheduleDebouncedSave(
+      'plantel',
+      380,
+      async () => {
+        if (!supabaseReady) return { ok: true };
+        const latestPlantel = schoolStateRef.current.configuracionPlantel;
+        const res = await pushConfiguracionPlantelStrict(
+          supabaseConfig,
+          latestPlantel
+        );
         if (!res.ok) {
-          setSupabaseSyncError(
-            res.error ?? 'No se pudo guardar la configuración del plantel en Supabase.'
-          );
-        } else {
-          setSupabaseSyncError(null);
+          const msg =
+            res.error ??
+            'No se pudo guardar la configuración del plantel en Supabase.';
+          setSupabaseSyncError(msg);
+          return { ok: false, error: msg };
         }
-      });
-    }
+        setSupabaseSyncError(null);
+        return { ok: true };
+      },
+      { savingMsg: 'Guardando cambios...', successMsg: 'Guardado correctamente' }
+    );
   };
 
   const handleSaveAdminUsername = async (
@@ -1110,7 +1411,11 @@ export default function App() {
     }
 
     const prev = schoolStateRef.current;
-    const validation = validateAdminUsername(rawUsuario, prev.maestras);
+    const validation = validateAdminUsername(
+      rawUsuario,
+      prev.maestras,
+      prev.profesoresExtraacademica ?? []
+    );
     if (!validation.valid) {
       return {
         ok: false,
@@ -1136,57 +1441,71 @@ export default function App() {
         : cur
     );
 
-    if (!supabaseReady) {
-      return {
-        ok: true,
-        savedUsuario: validation.normalized,
-        verifiedInDb: false,
-      };
-    }
+    return runTrackedSave(
+      async () => {
+        if (!supabaseReady) {
+          return {
+            ok: true,
+            savedUsuario: validation.normalized,
+            verifiedInDb: false,
+          };
+        }
 
-    const pushRes = await pushConfiguracionPlantelStrict(supabaseConfig, nextPlantel);
-    if (pushRes.missingAdminUserColumn) {
-      return {
-        ok: false,
-        savedUsuario: validation.normalized,
-        verifiedInDb: false,
-        missingColumn: true,
-        error:
-          'La columna usuario_admin aún no existe en la tabla configuracion_plantel de Supabase.',
-      };
-    }
-    if (!pushRes.ok) {
-      return {
-        ok: false,
-        savedUsuario: validation.normalized,
-        verifiedInDb: false,
-        error:
-          pushRes.error ?? 'No se pudo guardar el usuario administrador en Supabase.',
-      };
-    }
+        const pushRes = await pushConfiguracionPlantelStrict(
+          supabaseConfig,
+          nextPlantel
+        );
+        if (pushRes.missingAdminUserColumn) {
+          return {
+            ok: false,
+            savedUsuario: validation.normalized,
+            verifiedInDb: false,
+            missingColumn: true,
+            error:
+              'La columna usuario_admin aún no existe en la tabla configuracion_plantel de Supabase.',
+          };
+        }
+        if (!pushRes.ok) {
+          return {
+            ok: false,
+            savedUsuario: validation.normalized,
+            verifiedInDb: false,
+            error:
+              pushRes.error ??
+              'No se pudo guardar el usuario administrador en Supabase.',
+          };
+        }
 
-    const verifyRes = await verifyAdminUsernameInSupabase(
-      supabaseConfig,
-      validation.normalized
+        const verifyRes = await verifyAdminUsernameInSupabase(
+          supabaseConfig,
+          validation.normalized
+        );
+        if (!verifyRes.ok) {
+          return {
+            ok: false,
+            savedUsuario: validation.normalized,
+            verifiedInDb: false,
+            missingColumn: verifyRes.missingColumn,
+            error:
+              verifyRes.error ??
+              'Se guardó el registro, pero no se pudo confirmar en Supabase.',
+          };
+        }
+
+        setSupabaseSyncError(null);
+        return {
+          ok: true,
+          savedUsuario: verifyRes.dbUsuarioAdmin ?? validation.normalized,
+          verifiedInDb: true,
+        };
+      },
+      (res) => res.ok,
+      {
+        savingMsg: 'Guardando usuario administrador...',
+        successMsg: 'Guardado correctamente',
+        getError: (res) => res.error,
+      }
     );
-    if (!verifyRes.ok) {
-      return {
-        ok: false,
-        savedUsuario: validation.normalized,
-        verifiedInDb: false,
-        missingColumn: verifyRes.missingColumn,
-        error:
-          verifyRes.error ??
-          'Se guardó el registro, pero no se pudo confirmar en Supabase.',
-      };
-    }
-
-    setSupabaseSyncError(null);
-    return {
-      ok: true,
-      savedUsuario: verifyRes.dbUsuarioAdmin ?? validation.normalized,
-      verifiedInDb: true,
-    };
   };
 
   const handleVerifyAdminInDb = async (): Promise<{
@@ -1258,7 +1577,8 @@ export default function App() {
       maestra.usuario,
       prev.maestras,
       maestra.id,
-      prev.configuracionPlantel.usuarioAdmin
+      prev.configuracionPlantel.usuarioAdmin,
+      prev.profesoresExtraacademica ?? []
     );
     if (!validation.valid) {
       return { ok: false, error: validation.error };
@@ -1283,18 +1603,27 @@ export default function App() {
     schoolStateRef.current = nextState;
     setSchoolState(nextState);
 
-    if (supabaseReady) {
-      const res = await pushMaestra(supabaseConfig, normalizedMaestra);
-      if (!res.ok) {
-        return {
-          ok: false,
-          error:
-            res.error ??
-            'No se pudo guardar la maestra en Supabase. Verifica que el usuario no esté repetido.',
-        };
+    return runTrackedSave(
+      async (): Promise<{ ok: boolean; error?: string }> => {
+        if (!supabaseReady) return { ok: true };
+        const res = await pushMaestra(supabaseConfig, normalizedMaestra);
+        if (!res.ok) {
+          return {
+            ok: false,
+            error:
+              res.error ??
+              'No se pudo guardar la maestra en Supabase. Verifica que el usuario no esté repetido.',
+          };
+        }
+        return { ok: true };
+      },
+      (res) => res.ok,
+      {
+        savingMsg: 'Guardando maestra...',
+        successMsg: 'Guardado correctamente',
+        getError: (res) => res.error,
       }
-    }
-    return { ok: true };
+    );
   };
 
   const handleVerifyAndRepairTeachersInDb = async (): Promise<{
@@ -1395,17 +1724,391 @@ export default function App() {
     };
     schoolStateRef.current = nextState;
     setSchoolState(nextState);
-    if (supabaseReady) {
-      void removeMaestraFromSupabase(supabaseConfig, id).then((res) => {
+    void runTrackedSave(
+      async () => {
+        if (!supabaseReady) return { ok: true };
+        const res = await removeMaestraFromSupabase(supabaseConfig, id);
         if (!res.ok) {
-          setSupabaseSyncError(
-            res.error ?? 'No se pudo eliminar la maestra en Supabase.'
-          );
-        } else {
-          setSupabaseSyncError(null);
+          const msg = res.error ?? 'No se pudo eliminar la maestra en Supabase.';
+          setSupabaseSyncError(msg);
+          return { ok: false, error: msg };
         }
-      });
+        setSupabaseSyncError(null);
+        return { ok: true };
+      },
+      (res) => res.ok,
+      {
+        savingMsg: 'Eliminando maestra...',
+        successMsg: 'Guardado correctamente',
+        getError: (res) => res.error,
+      }
+    );
+  };
+
+  const handleSaveProfesorExtra = async (
+    profesor: ProfesorExtraacademica
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (session?.role !== 'admin') {
+      return {
+        ok: false,
+        error: 'Solo el Administrador puede gestionar profesores de extraacadémica.',
+      };
     }
+    const prev = schoolStateRef.current;
+    const existingList = prev.profesoresExtraacademica ?? [];
+    const validation = validateExtraTeacherUsername(
+      profesor.usuario,
+      existingList,
+      prev.maestras,
+      profesor.id,
+      prev.configuracionPlantel.usuarioAdmin
+    );
+    if (!validation.valid) {
+      return { ok: false, error: validation.error };
+    }
+
+    const cleanMateria: MateriaExtraacademica = isMateriaExtraacademica(
+      profesor.materia
+    )
+      ? profesor.materia
+      : 'Robótica';
+
+    const normalizedProf: ProfesorExtraacademica = {
+      ...profesor,
+      nombre: profesor.nombre.trim(),
+      materia: cleanMateria,
+      usuario: validation.normalized,
+    };
+
+    const exists = existingList.some((p) => p.id === normalizedProf.id);
+    const nextList = (
+      exists
+        ? existingList.map((p) =>
+            p.id === normalizedProf.id ? normalizedProf : p
+          )
+        : [...existingList, normalizedProf]
+    ).sort(compareProfesoresExtraacademica);
+
+    const nextState: SchoolDatabaseState = {
+      ...prev,
+      profesoresExtraacademica: nextList,
+    };
+    schoolStateRef.current = nextState;
+    setSchoolState(nextState);
+
+    return runTrackedSave(
+      async (): Promise<{ ok: boolean; error?: string }> => {
+        if (!supabaseReady) return { ok: true };
+        const res = await pushProfesoresExtraacademicaToSupabase(
+          supabaseConfig,
+          nextList
+        );
+        if (!res.ok) {
+          return {
+            ok: false,
+            error:
+              res.error ??
+              'No se pudo guardar el profesor de extraacadémica en Supabase.',
+          };
+        }
+        setSupabaseSyncError(null);
+        return { ok: true };
+      },
+      (res) => res.ok,
+      {
+        savingMsg: 'Guardando profesor...',
+        successMsg: 'Guardado correctamente',
+        getError: (res) => res.error,
+      }
+    );
+  };
+
+  const handleDeleteProfesorExtra = (id: string) => {
+    if (session?.role !== 'admin') return;
+    const prev = schoolStateRef.current;
+    const nextList = (prev.profesoresExtraacademica ?? []).filter(
+      (p) => p.id !== id
+    );
+    const nextState: SchoolDatabaseState = {
+      ...prev,
+      profesoresExtraacademica: nextList,
+    };
+    schoolStateRef.current = nextState;
+    setSchoolState(nextState);
+    void runTrackedSave(
+      async () => {
+        if (!supabaseReady) return { ok: true };
+        const res = await pushProfesoresExtraacademicaToSupabase(
+          supabaseConfig,
+          nextList
+        );
+        if (!res.ok) {
+          const msg =
+            res.error ??
+            'No se pudo eliminar el profesor de extraacadémica en Supabase.';
+          setSupabaseSyncError(msg);
+          return { ok: false, error: msg };
+        }
+        setSupabaseSyncError(null);
+        return { ok: true };
+      },
+      (res) => res.ok,
+      {
+        savingMsg: 'Eliminando profesor...',
+        successMsg: 'Guardado correctamente',
+        getError: (res) => res.error,
+      }
+    );
+  };
+
+  const handleSaveExtraIndicatorsBank = async (
+    materia: MateriaExtraacademica,
+    grado: GradoEscolar,
+    nextBank: IndicadorBase[]
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (!session) {
+      return { ok: false, error: 'Sesión requerida.' };
+    }
+    if (
+      session.role !== 'admin' &&
+      (session.role !== 'extraacademica' ||
+        session.materiaExtraacademica !== materia)
+    ) {
+      return {
+        ok: false,
+        error: 'Sin permisos para editar indicadores de esta área extraacadémica.',
+      };
+    }
+
+    const normalizedBank: IndicadorBase[] = nextBank.map((base) => {
+      const cleanIds = normalizeEstudianteIds(base.estudianteIds);
+      return cleanIds !== undefined
+        ? { ...base, area: materia, estudianteIds: cleanIds }
+        : {
+            id: base.id,
+            area: materia,
+            descripcion: base.descripcion,
+            vineta: base.vineta,
+          };
+    });
+
+    const prev = schoolStateRef.current;
+    const prevAll = prev.extraacademicaIndicadoresBanco ?? {};
+    const nextBanco: ExtraacademicaIndicadoresBanco = {
+      ...prevAll,
+      [materia]: {
+        ...(prevAll[materia] ?? {}),
+        [grado]: normalizedBank,
+      },
+    };
+
+    const nextState: SchoolDatabaseState = {
+      ...prev,
+      extraacademicaIndicadoresBanco: nextBanco,
+    };
+    schoolStateRef.current = nextState;
+    setSchoolState(nextState);
+
+    return runTrackedSave(
+      async (): Promise<{ ok: boolean; error?: string }> => {
+        if (!supabaseReady) return { ok: true };
+        const res = await pushExtraacademicaIndicadoresToSupabase(
+          supabaseConfig,
+          nextBanco
+        );
+        if (!res.ok) {
+          const msg =
+            res.error ??
+            'No se pudieron guardar los indicadores extraacadémicos en Supabase.';
+          setSupabaseSyncError(msg);
+          return { ok: false, error: msg };
+        }
+        setSupabaseSyncError(null);
+        return { ok: true };
+      },
+      (res) => res.ok,
+      {
+        savingMsg: 'Guardando indicadores...',
+        successMsg: 'Guardado correctamente',
+        getError: (res) => res.error,
+      }
+    );
+  };
+
+  const handleAddExtraIndicatorToGrades = (
+    materia: MateriaExtraacademica,
+    targetGrados: GradoEscolar[],
+    indicator: Omit<IndicadorBase, 'id'>
+  ): {
+    ok: boolean;
+    duplicates?: Array<{ grado: GradoEscolar; existing: IndicadorBase }>;
+  } => {
+    if (!session) return { ok: false };
+    if (
+      session.role !== 'admin' &&
+      (session.role !== 'extraacademica' ||
+        session.materiaExtraacademica !== materia)
+    ) {
+      return { ok: false };
+    }
+
+    const allowedGrados = Array.from(new Set(targetGrados));
+    if (allowedGrados.length === 0) return { ok: false };
+
+    const cleanDesc = indicator.descripcion.trim();
+    const cleanVineta = normalizeIndicadorVineta(indicator.vineta);
+    const scopedStudentIds =
+      allowedGrados.length === 1
+        ? normalizeEstudianteIds(indicator.estudianteIds)
+        : undefined;
+    if (!cleanDesc) return { ok: false };
+
+    const normDesc = cleanDesc.replace(/\s+/g, ' ').toLowerCase();
+    const prev = schoolStateRef.current;
+    const prevAll = prev.extraacademicaIndicadoresBanco ?? {};
+    const prevMateriaMap = prevAll[materia] ?? {};
+
+    const duplicates: Array<{ grado: GradoEscolar; existing: IndicadorBase }> =
+      [];
+    for (const grado of allowedGrados) {
+      const existingMatch = (prevMateriaMap[grado] ?? []).find(
+        (item) =>
+          item.descripcion.trim().replace(/\s+/g, ' ').toLowerCase() === normDesc
+      );
+      if (existingMatch) {
+        duplicates.push({ grado, existing: existingMatch });
+      }
+    }
+    if (duplicates.length > 0) {
+      return { ok: false, duplicates };
+    }
+
+    const nextMateriaMap: Partial<Record<GradoEscolar, IndicadorBase[]>> = {
+      ...prevMateriaMap,
+    };
+    allowedGrados.forEach((grado, idx) => {
+      const currentList = prevMateriaMap[grado] ?? [];
+      const newItem: IndicadorBase = {
+        id: `ind_extra_${Date.now()}_${idx}_${Math.random().toString(36).slice(2, 6)}`,
+        area: materia,
+        descripcion: cleanDesc,
+        vineta: cleanVineta,
+        ...(scopedStudentIds !== undefined
+          ? { estudianteIds: scopedStudentIds }
+          : {}),
+      };
+      nextMateriaMap[grado] = [...currentList, newItem];
+    });
+
+    const nextBanco: ExtraacademicaIndicadoresBanco = {
+      ...prevAll,
+      [materia]: nextMateriaMap,
+    };
+
+    const nextState: SchoolDatabaseState = {
+      ...prev,
+      extraacademicaIndicadoresBanco: nextBanco,
+    };
+    schoolStateRef.current = nextState;
+    setSchoolState(nextState);
+
+    void runTrackedSave(
+      async () => {
+        if (!supabaseReady) return { ok: true };
+        const res = await pushExtraacademicaIndicadoresToSupabase(
+          supabaseConfig,
+          nextBanco
+        );
+        if (!res.ok) {
+          const msg =
+            res.error ??
+            'No se pudieron guardar los indicadores extraacadémicos en Supabase.';
+          setSupabaseSyncError(msg);
+          return { ok: false, error: msg };
+        }
+        setSupabaseSyncError(null);
+        return { ok: true };
+      },
+      (res) => res.ok,
+      {
+        savingMsg: 'Guardando indicador...',
+        successMsg: 'Guardado correctamente',
+        getError: (res) => res.error,
+      }
+    );
+    return { ok: true };
+  };
+
+  const handleUpdateExtraEvaluacion = (
+    studentId: string,
+    indicadorId: string,
+    nivel: IndicadorNivel | ''
+  ) => {
+    if (
+      !session ||
+      (session.role !== 'admin' && session.role !== 'extraacademica')
+    ) {
+      return;
+    }
+
+    const prev = schoolStateRef.current;
+
+    if (session.role === 'extraacademica') {
+      const ownMateria = session.materiaExtraacademica;
+      if (!ownMateria) return;
+      const ownMateriaBank =
+        prev.extraacademicaIndicadoresBanco?.[ownMateria] ?? {};
+      const belongsToOwnMateria = Object.values(ownMateriaBank).some((list) =>
+        Array.isArray(list) && list.some((ind) => ind.id === indicadorId)
+      );
+      if (!belongsToOwnMateria) return;
+    }
+
+    const prevEvals = prev.extraacademicaEvaluaciones ?? {};
+    const prevStudentMap = { ...(prevEvals[studentId] ?? {}) };
+    if (!nivel) {
+      delete prevStudentMap[indicadorId];
+    } else {
+      prevStudentMap[indicadorId] = nivel;
+    }
+
+    const nextEvals: ExtraacademicaEvaluacionesMap = { ...prevEvals };
+    if (Object.keys(prevStudentMap).length === 0) {
+      delete nextEvals[studentId];
+    } else {
+      nextEvals[studentId] = prevStudentMap;
+    }
+
+    const nextState: SchoolDatabaseState = {
+      ...prev,
+      extraacademicaEvaluaciones: nextEvals,
+    };
+    schoolStateRef.current = nextState;
+    setSchoolState(nextState);
+
+    scheduleDebouncedSave(
+      'extra_evals',
+      280,
+      async () => {
+        if (!supabaseReady) return { ok: true };
+        const latestEvals =
+          schoolStateRef.current.extraacademicaEvaluaciones ?? {};
+        const res = await pushExtraacademicaEvaluacionesToSupabase(
+          supabaseConfig,
+          latestEvals
+        );
+        if (!res.ok) {
+          const msg =
+            res.error ??
+            'No se pudo guardar la evaluación extraacadémica en Supabase.';
+          setSupabaseSyncError(msg);
+          return { ok: false, error: msg };
+        }
+        setSupabaseSyncError(null);
+        return { ok: true };
+      },
+      { savingMsg: 'Guardando estimación...', successMsg: 'Guardado correctamente' }
+    );
   };
 
   const handleUpdateOwnTeacherProfile = (
@@ -1458,15 +2161,17 @@ export default function App() {
     schoolStateRef.current = nextState;
     setSchoolState(nextState);
 
-    if (supabaseReady) {
-      void (async () => {
+    void runTrackedSave(
+      async () => {
+        if (!supabaseReady) return { ok: true };
         if (touchedMaestras.length > 0) {
           const mRes = await pushMaestrasBatch(supabaseConfig, touchedMaestras);
           if (!mRes.ok) {
-            setSupabaseSyncError(
-              mRes.error ?? 'No se pudo guardar el nombre de la docente en Supabase.'
-            );
-            return;
+            const msg =
+              mRes.error ??
+              'No se pudo guardar el nombre de la docente en Supabase.';
+            setSupabaseSyncError(msg);
+            return { ok: false, error: msg };
           }
         }
         if (touchedBoletas.length > 0) {
@@ -1477,15 +2182,23 @@ export default function App() {
             nextState.estudiantes
           );
           if (!bRes.ok) {
-            setSupabaseSyncError(
-              bRes.error ?? 'No se pudieron actualizar las boletas en Supabase.'
-            );
-            return;
+            const msg =
+              bRes.error ??
+              'No se pudieron actualizar las boletas en Supabase.';
+            setSupabaseSyncError(msg);
+            return { ok: false, error: msg };
           }
         }
         setSupabaseSyncError(null);
-      })();
-    }
+        return { ok: true };
+      },
+      (res) => res.ok,
+      {
+        savingMsg: 'Guardando perfil...',
+        successMsg: 'Guardado correctamente',
+        getError: (res) => res.error,
+      }
+    );
   };
 
   const handleUpdateGradeBoletaDefaults = (
@@ -1511,18 +2224,17 @@ export default function App() {
 
     const prev = schoolStateRef.current;
     const now = new Date().toISOString();
-    const touchedBoletas: BoletaInforme[] = [];
+    const touchedIds = new Set<string>();
     const nextBoletas = prev.boletas.map((b) => {
       if (matchesScope(b.grado)) {
-        const updatedBol: BoletaInforme = {
+        touchedIds.add(b.id);
+        return {
           ...b,
           titulo: defaults.titulo,
           proyectoAprendizaje: defaults.proyectoAprendizaje,
           fechaEntrega: defaults.fechaEntrega,
           updatedAt: now,
         };
-        touchedBoletas.push(updatedBol);
-        return updatedBol;
       }
       return b;
     });
@@ -1534,22 +2246,32 @@ export default function App() {
     schoolStateRef.current = nextState;
     setSchoolState(nextState);
 
-    if (supabaseReady && touchedBoletas.length > 0) {
-      void pushBoletasBatch(
-        supabaseConfig,
-        touchedBoletas,
-        undefined,
-        nextState.estudiantes
-      ).then((res) => {
+    scheduleDebouncedSave(
+      'grade_boleta_defaults',
+      350,
+      async () => {
+        if (!supabaseReady || touchedIds.size === 0) return { ok: true };
+        const latest = schoolStateRef.current;
+        const latestTouched = latest.boletas.filter((b) => touchedIds.has(b.id));
+        if (latestTouched.length === 0) return { ok: true };
+        const res = await pushBoletasBatch(
+          supabaseConfig,
+          latestTouched,
+          undefined,
+          latest.estudiantes
+        );
         if (!res.ok) {
-          setSupabaseSyncError(
-            res.error ?? 'No se pudo guardar el encabezado de las boletas en Supabase.'
-          );
-        } else {
-          setSupabaseSyncError(null);
+          const msg =
+            res.error ??
+            'No se pudo guardar el encabezado de las boletas en Supabase.';
+          setSupabaseSyncError(msg);
+          return { ok: false, error: msg };
         }
-      });
-    }
+        setSupabaseSyncError(null);
+        return { ok: true };
+      },
+      { savingMsg: 'Guardando cambios...', successMsg: 'Guardado correctamente' }
+    );
   };
 
   const handleUpdateGradeFechaEntrega = (
@@ -1594,22 +2316,31 @@ export default function App() {
     schoolStateRef.current = nextState;
     setSchoolState(nextState);
 
-    if (supabaseReady && touchedBoletas.length > 0) {
-      void pushBoletasBatch(
-        supabaseConfig,
-        touchedBoletas,
-        undefined,
-        nextState.estudiantes
-      ).then((res) => {
+    void runTrackedSave(
+      async () => {
+        if (!supabaseReady || touchedBoletas.length === 0) return { ok: true };
+        const res = await pushBoletasBatch(
+          supabaseConfig,
+          touchedBoletas,
+          undefined,
+          nextState.estudiantes
+        );
         if (!res.ok) {
-          setSupabaseSyncError(
-            res.error ?? 'No se pudo guardar la fecha de entrega en Supabase.'
-          );
-        } else {
-          setSupabaseSyncError(null);
+          const msg =
+            res.error ?? 'No se pudo guardar la fecha de entrega en Supabase.';
+          setSupabaseSyncError(msg);
+          return { ok: false, error: msg };
         }
-      });
-    }
+        setSupabaseSyncError(null);
+        return { ok: true };
+      },
+      (res) => res.ok,
+      {
+        savingMsg: 'Guardando fecha de entrega...',
+        successMsg: 'Guardado correctamente',
+        getError: (res) => res.error,
+      }
+    );
   };
 
   const buildGradeIndicatorsMap = (
@@ -1725,29 +2456,43 @@ export default function App() {
       return { ok: false, error: 'Sin permisos para editar indicadores de este grado.' };
     }
 
+    const normalizedBank: IndicadorBase[] = nextBank.map((base) => {
+      const cleanIds = normalizeEstudianteIds(base.estudianteIds);
+      return cleanIds !== undefined
+        ? { ...base, estudianteIds: cleanIds }
+        : {
+            id: base.id,
+            area: base.area,
+            descripcion: base.descripcion,
+            vineta: base.vineta,
+          };
+    });
+
     const prev = schoolStateRef.current;
     const now = new Date().toISOString();
     const nextBoletas = prev.boletas.map((b) => {
       if (b.grado !== grado) return b;
 
-      const nextIndicadores: IndicadorEvaluado[] = nextBank.map((base) => {
-        const existingById = b.indicadores.find((i) => i.id === base.id);
-        const existingByText =
-          existingById ??
-          b.indicadores.find(
-            (i) =>
-              i.area.trim().toLowerCase() === base.area.trim().toLowerCase() &&
-              i.descripcion.trim().toLowerCase() ===
-                base.descripcion.trim().toLowerCase()
-          );
-        return {
-          id: base.id,
-          area: base.area,
-          descripcion: base.descripcion,
-          nivel: existingByText?.nivel ?? '',
-          vineta: normalizeIndicadorVineta(base.vineta),
-        };
-      });
+      const nextIndicadores: IndicadorEvaluado[] = normalizedBank
+        .filter((base) => doesIndicatorApplyToStudent(base, b.estudianteId))
+        .map((base) => {
+          const existingById = b.indicadores.find((i) => i.id === base.id);
+          const existingByText =
+            existingById ??
+            b.indicadores.find(
+              (i) =>
+                i.area.trim().toLowerCase() === base.area.trim().toLowerCase() &&
+                i.descripcion.trim().toLowerCase() ===
+                  base.descripcion.trim().toLowerCase()
+            );
+          return {
+            id: base.id,
+            area: base.area,
+            descripcion: base.descripcion,
+            nivel: existingByText?.nivel ?? '',
+            vineta: normalizeIndicadorVineta(base.vineta),
+          };
+        });
 
       return {
         ...b,
@@ -1758,7 +2503,7 @@ export default function App() {
 
     const nextBanco: Partial<Record<GradoEscolar, IndicadorBase[]>> = {
       ...buildGradeIndicatorsMap(prev),
-      [grado]: nextBank,
+      [grado]: normalizedBank,
     };
 
     const nextState: SchoolDatabaseState = {
@@ -1769,10 +2514,18 @@ export default function App() {
     schoolStateRef.current = nextState;
     setSchoolState(nextState);
 
-    if (supabaseReady) {
-      return enqueueBankAndGradeBoletasSave([grado]);
-    }
-    return { ok: true };
+    return runTrackedSave(
+      async (): Promise<{ ok: boolean; error?: string }> => {
+        if (!supabaseReady) return { ok: true };
+        return enqueueBankAndGradeBoletasSave([grado]);
+      },
+      (res) => res.ok,
+      {
+        savingMsg: 'Guardando indicadores...',
+        successMsg: 'Guardado correctamente',
+        getError: (res) => res.error,
+      }
+    );
   };
 
   const handleAddIndicatorToGrades = (
@@ -1795,6 +2548,10 @@ export default function App() {
     const cleanArea = indicator.area.trim() || 'General';
     const cleanDesc = indicator.descripcion.trim();
     const cleanVineta = normalizeIndicadorVineta(indicator.vineta);
+    const scopedStudentIds =
+      allowedGrados.length === 1
+        ? normalizeEstudianteIds(indicator.estudianteIds)
+        : undefined;
     if (!cleanDesc) return { ok: false };
 
     const normDesc = cleanDesc.replace(/\s+/g, ' ').toLowerCase();
@@ -1827,6 +2584,9 @@ export default function App() {
         area: cleanArea,
         descripcion: cleanDesc,
         vineta: cleanVineta,
+        ...(scopedStudentIds !== undefined
+          ? { estudianteIds: scopedStudentIds }
+          : {}),
       };
       newItemByGrade.set(grado, newItem);
       nextBanco[grado] = [...currentList, newItem];
@@ -1836,23 +2596,25 @@ export default function App() {
       const newItem = newItemByGrade.get(b.grado);
       if (!newItem) return b;
       const gradeBank = nextBanco[b.grado] ?? [];
-      const nextIndicadores: IndicadorEvaluado[] = gradeBank.map((base) => {
-        const existingById = b.indicadores.find((i) => i.id === base.id);
-        const existingByText =
-          existingById ??
-          b.indicadores.find(
-            (i) =>
-              i.descripcion.trim().replace(/\s+/g, ' ').toLowerCase() ===
-              base.descripcion.trim().replace(/\s+/g, ' ').toLowerCase()
-          );
-        return {
-          id: base.id,
-          area: base.area,
-          descripcion: base.descripcion,
-          nivel: existingByText?.nivel ?? '',
-          vineta: normalizeIndicadorVineta(base.vineta),
-        };
-      });
+      const nextIndicadores: IndicadorEvaluado[] = gradeBank
+        .filter((base) => doesIndicatorApplyToStudent(base, b.estudianteId))
+        .map((base) => {
+          const existingById = b.indicadores.find((i) => i.id === base.id);
+          const existingByText =
+            existingById ??
+            b.indicadores.find(
+              (i) =>
+                i.descripcion.trim().replace(/\s+/g, ' ').toLowerCase() ===
+                base.descripcion.trim().replace(/\s+/g, ' ').toLowerCase()
+            );
+          return {
+            id: base.id,
+            area: base.area,
+            descripcion: base.descripcion,
+            nivel: existingByText?.nivel ?? '',
+            vineta: normalizeIndicadorVineta(base.vineta),
+          };
+        });
       return {
         ...b,
         indicadores: nextIndicadores,
@@ -1868,9 +2630,18 @@ export default function App() {
     schoolStateRef.current = nextState;
     setSchoolState(nextState);
 
-    if (supabaseReady) {
-      void enqueueBankAndGradeBoletasSave(allowedGrados);
-    }
+    void runTrackedSave(
+      async () => {
+        if (!supabaseReady) return { ok: true };
+        return enqueueBankAndGradeBoletasSave(allowedGrados);
+      },
+      (res) => res.ok,
+      {
+        savingMsg: 'Guardando indicador...',
+        successMsg: 'Guardado correctamente',
+        getError: (res) => res.error,
+      }
+    );
     return { ok: true };
   };
 
@@ -1891,9 +2662,15 @@ export default function App() {
     };
     schoolStateRef.current = nextState;
     setSchoolState(nextState);
-    if (supabaseReady) {
-      void enqueueStudentAndBoletaSave(student.id);
-    }
+    void runTrackedSave(
+      () => enqueueStudentAndBoletaSave(student.id),
+      (res) => res.ok,
+      {
+        savingMsg: 'Guardando estudiante...',
+        successMsg: 'Guardado correctamente',
+        getError: (res) => res.error,
+      }
+    );
   };
 
   const handleUpdateStudent = (student: Estudiante) => {
@@ -1913,9 +2690,12 @@ export default function App() {
     };
     schoolStateRef.current = nextState;
     setSchoolState(nextState);
-    if (supabaseReady) {
-      void enqueueStudentAndBoletaSave(student.id);
-    }
+    scheduleDebouncedSave(
+      `student:${student.id}`,
+      400,
+      () => enqueueStudentAndBoletaSave(student.id),
+      { savingMsg: 'Guardando cambios...', successMsg: 'Guardado correctamente' }
+    );
   };
 
   const handleUpdateBoleta = (boleta: BoletaInforme) => {
@@ -1936,9 +2716,12 @@ export default function App() {
     };
     schoolStateRef.current = nextState;
     setSchoolState(nextState);
-    if (supabaseReady) {
-      void enqueueStudentAndBoletaSave(stamped.estudianteId);
-    }
+    scheduleDebouncedSave(
+      `student:${stamped.estudianteId}`,
+      400,
+      () => enqueueStudentAndBoletaSave(stamped.estudianteId),
+      { savingMsg: 'Guardando cambios...', successMsg: 'Guardado correctamente' }
+    );
   };
 
   const handleDeleteStudent = (studentId: string) => {
@@ -1952,24 +2735,124 @@ export default function App() {
       return;
     }
 
+    const targetGradeBank = prev.indicadoresBanco?.[target.grado];
+    let bancoUpdated = false;
+    let nextIndicadoresBanco = prev.indicadoresBanco;
+    if (Array.isArray(targetGradeBank)) {
+      const cleanedGradeBank = targetGradeBank.map((ind) => {
+        if (!Array.isArray(ind.estudianteIds) || !ind.estudianteIds.includes(studentId)) {
+          return ind;
+        }
+        bancoUpdated = true;
+        return {
+          ...ind,
+          estudianteIds: ind.estudianteIds.filter((id) => id !== studentId),
+        };
+      });
+      if (bancoUpdated) {
+        nextIndicadoresBanco = {
+          ...prev.indicadoresBanco,
+          [target.grado]: cleanedGradeBank,
+        };
+      }
+    }
+
+    let extraBancoUpdated = false;
+    let nextExtraBanco = prev.extraacademicaIndicadoresBanco;
+    if (nextExtraBanco) {
+      const cleanedExtraBanco: ExtraacademicaIndicadoresBanco = { ...nextExtraBanco };
+      for (const [materiaKey, gradeMap] of Object.entries(cleanedExtraBanco)) {
+        if (!gradeMap) continue;
+        const list = gradeMap[target.grado];
+        if (!Array.isArray(list)) continue;
+        let listChanged = false;
+        const cleanedList = list.map((ind) => {
+          if (
+            !Array.isArray(ind.estudianteIds) ||
+            !ind.estudianteIds.includes(studentId)
+          ) {
+            return ind;
+          }
+          listChanged = true;
+          extraBancoUpdated = true;
+          return {
+            ...ind,
+            estudianteIds: ind.estudianteIds.filter((id) => id !== studentId),
+          };
+        });
+        if (listChanged) {
+          cleanedExtraBanco[materiaKey as MateriaExtraacademica] = {
+            ...gradeMap,
+            [target.grado]: cleanedList,
+          };
+        }
+      }
+      if (extraBancoUpdated) {
+        nextExtraBanco = cleanedExtraBanco;
+      }
+    }
+
+    const hadExtraEvals = Boolean(prev.extraacademicaEvaluaciones?.[studentId]);
+    let nextExtraEvals = prev.extraacademicaEvaluaciones;
+    if (hadExtraEvals && nextExtraEvals) {
+      const copy = { ...nextExtraEvals };
+      delete copy[studentId];
+      nextExtraEvals = copy;
+    }
+
     const nextState: SchoolDatabaseState = {
       ...prev,
       estudiantes: prev.estudiantes.filter((e) => e.id !== studentId),
       boletas: prev.boletas.filter((b) => b.estudianteId !== studentId),
+      ...(bancoUpdated ? { indicadoresBanco: nextIndicadoresBanco } : {}),
+      ...(extraBancoUpdated
+        ? { extraacademicaIndicadoresBanco: nextExtraBanco }
+        : {}),
+      ...(hadExtraEvals ? { extraacademicaEvaluaciones: nextExtraEvals } : {}),
     };
     schoolStateRef.current = nextState;
     setSchoolState(nextState);
-    if (supabaseReady) {
-      void removeEstudianteFromSupabase(supabaseConfig, studentId).then((res) => {
-        if (!res.ok) {
-          setSupabaseSyncError(
-            res.error ?? 'No se pudo eliminar el estudiante en Supabase.'
-          );
-        } else {
-          setSupabaseSyncError(null);
+    void runTrackedSave(
+      async () => {
+        if (!supabaseReady) return { ok: true };
+        const delRes = await removeEstudianteFromSupabase(
+          supabaseConfig,
+          studentId
+        );
+        if (!delRes.ok) {
+          const msg =
+            delRes.error ?? 'No se pudo eliminar el estudiante en Supabase.';
+          setSupabaseSyncError(msg);
+          return { ok: false, error: msg };
         }
-      });
-    }
+        setSupabaseSyncError(null);
+        if (bancoUpdated && nextIndicadoresBanco) {
+          await pushIndicadoresBancoToSupabase(supabaseConfig, {
+            ...buildGradeIndicatorsMap(nextState),
+            ...nextIndicadoresBanco,
+          });
+        }
+        if (extraBancoUpdated && nextExtraBanco) {
+          await pushExtraacademicaIndicadoresToSupabase(
+            supabaseConfig,
+            nextExtraBanco
+          );
+        }
+        if (hadExtraEvals && nextExtraEvals) {
+          await pushExtraacademicaEvaluacionesToSupabase(
+            supabaseConfig,
+            nextExtraEvals
+          );
+        }
+        return { ok: true };
+      },
+      (res) => res.ok,
+      {
+        savingMsg: 'Eliminando estudiante...',
+        successMsg: 'Guardado correctamente',
+        getError: (res) => res.error,
+      }
+    );
   };
 
   const totalIndicatorsBankCount = useMemo(
@@ -2012,8 +2895,13 @@ export default function App() {
       estudiantes: [],
       boletas: [],
       indicadoresBanco: emptyBank,
+      extraacademicaIndicadoresBanco: {},
+      extraacademicaEvaluaciones: {},
       instrumentosEvaluacion: [],
       maestras: options.includeMaestras ? [] : prev.maestras,
+      profesoresExtraacademica: options.includeMaestras
+        ? []
+        : prev.profesoresExtraacademica ?? [],
     };
     schoolStateRef.current = nextState;
     setSchoolState(nextState);
@@ -2048,10 +2936,18 @@ export default function App() {
     setSchoolState(nextSnapshot);
     saveLocalSchoolState(nextSnapshot);
 
-    if (supabaseReady) {
-      return pushInstrumentoEvaluacion(supabaseConfig, instrumento);
-    }
-    return { ok: true };
+    return runTrackedSave(
+      async (): Promise<{ ok: boolean; missingTable?: boolean; error?: string }> => {
+        if (!supabaseReady) return { ok: true };
+        return pushInstrumentoEvaluacion(supabaseConfig, instrumento);
+      },
+      (res) => res.ok,
+      {
+        savingMsg: 'Guardando instrumento...',
+        successMsg: 'Guardado correctamente',
+        getError: (res) => res.error,
+      }
+    );
   };
 
   const handleDeleteInstrumentoEvaluacion = async (
@@ -2076,10 +2972,18 @@ export default function App() {
     setSchoolState(nextSnapshot);
     saveLocalSchoolState(nextSnapshot);
 
-    if (supabaseReady) {
-      return removeInstrumentoEvaluacionFromSupabase(supabaseConfig, id);
-    }
-    return { ok: true };
+    return runTrackedSave(
+      async (): Promise<{ ok: boolean; missingTable?: boolean; error?: string }> => {
+        if (!supabaseReady) return { ok: true };
+        return removeInstrumentoEvaluacionFromSupabase(supabaseConfig, id);
+      },
+      (res) => res.ok,
+      {
+        savingMsg: 'Eliminando instrumento...',
+        successMsg: 'Guardado correctamente',
+        getError: (res) => res.error,
+      }
+    );
   };
 
   const handleSyncDatabaseBeforeCheck = useCallback(async (): Promise<boolean> => {
@@ -2091,6 +2995,10 @@ export default function App() {
     if (res.ok && res.state) {
       const fetched = res.state;
       setSchoolState((prev) => {
+        const isRemoteEmpty =
+          fetched.estudiantes.length === 0 &&
+          fetched.boletas.length === 0 &&
+          fetched.maestras.length === 0;
         const next = reconcileBoletasWithIndicadoresBanco(
           migrateLegacySchoolState(
             {
@@ -2101,6 +3009,24 @@ export default function App() {
                   : fetched.boletas.length === 0
                     ? {}
                     : undefined,
+              profesoresExtraacademica:
+                fetched.profesoresExtraacademica !== undefined
+                  ? fetched.profesoresExtraacademica
+                  : isRemoteEmpty
+                    ? []
+                    : prev.profesoresExtraacademica ?? [],
+              extraacademicaIndicadoresBanco:
+                fetched.extraacademicaIndicadoresBanco !== undefined
+                  ? fetched.extraacademicaIndicadoresBanco
+                  : fetched.estudiantes.length === 0 && fetched.boletas.length === 0
+                    ? {}
+                    : prev.extraacademicaIndicadoresBanco ?? {},
+              extraacademicaEvaluaciones:
+                fetched.extraacademicaEvaluaciones !== undefined
+                  ? fetched.extraacademicaEvaluaciones
+                  : fetched.estudiantes.length === 0 && fetched.boletas.length === 0
+                    ? {}
+                    : prev.extraacademicaEvaluaciones ?? {},
               instrumentosEvaluacion:
                 fetched.instrumentosEvaluacion !== undefined
                   ? fetched.instrumentosEvaluacion
@@ -2382,13 +3308,15 @@ export default function App() {
             proyectoAprendizaje:
               gradeSampleBoleta?.proyectoAprendizaje ??
               'La comunidad de amigos de Jesús: Viviendo la empatía y el buen trato.',
-            indicadores: activeBank.map((base) => ({
-              id: base.id,
-              area: base.area,
-              descripcion: base.descripcion,
-              nivel: '',
-              vineta: normalizeIndicadorVineta(base.vineta),
-            })),
+            indicadores: activeBank
+              .filter((base) => doesIndicatorApplyToStudent(base, newEst.id))
+              .map((base) => ({
+                id: base.id,
+                area: base.area,
+                descripcion: base.descripcion,
+                nivel: '',
+                vineta: normalizeIndicadorVineta(base.vineta),
+              })),
             recomendaciones: '',
             updatedAt: now,
           };
@@ -2989,28 +3917,40 @@ export default function App() {
   };
 
   const handleSaveTemplateLocalAndRemote = async () => {
-    const isStarterId = starterTemplates.some((s) => s.id === doc.id);
-    const toSave: TemplateDocument = isStarterId
-      ? { ...doc, id: `tpl_${Date.now()}` }
-      : doc;
-    if (isStarterId) {
-      setDoc(toSave);
-    }
-    saveLocalSchoolState({ ...schoolState, plantillaActiva: toSave });
-    saveActiveDocument(toSave);
-    const nextList = upsertSavedTemplate(toSave);
-    setSavedTemplates(nextList);
-    if (supabaseReady) {
-      const res = await pushActiveTemplateToSupabase(supabaseConfig, toSave);
-      if (!res.ok) {
-        setTemplateSaveError(res.error ?? 'No se pudo guardar en Supabase.');
-        return;
+    await runTrackedSave(
+      async () => {
+        const isStarterId = starterTemplates.some((s) => s.id === doc.id);
+        const toSave: TemplateDocument = isStarterId
+          ? { ...doc, id: `tpl_${Date.now()}` }
+          : doc;
+        if (isStarterId) {
+          setDoc(toSave);
+        }
+        saveLocalSchoolState({ ...schoolState, plantillaActiva: toSave });
+        saveActiveDocument(toSave);
+        const nextList = upsertSavedTemplate(toSave);
+        setSavedTemplates(nextList);
+        if (supabaseReady) {
+          const res = await pushActiveTemplateToSupabase(supabaseConfig, toSave);
+          if (!res.ok) {
+            const msg = res.error ?? 'No se pudo guardar en Supabase.';
+            setTemplateSaveError(msg);
+            return { ok: false, error: msg };
+          }
+          lastRemoteTemplateJsonRef.current = JSON.stringify(toSave);
+          setTemplateSaveError(null);
+        }
+        setJustSaved(true);
+        setTimeout(() => setJustSaved(false), 1800);
+        return { ok: true };
+      },
+      (res) => res.ok,
+      {
+        savingMsg: 'Guardando plantilla...',
+        successMsg: 'Guardado correctamente',
+        getError: (res) => res.error,
       }
-      lastRemoteTemplateJsonRef.current = JSON.stringify(toSave);
-      setTemplateSaveError(null);
-    }
-    setJustSaved(true);
-    setTimeout(() => setJustSaved(false), 1800);
+    );
   };
 
   const handleSaveCurrentAsCopy = () => {
@@ -3131,6 +4071,10 @@ export default function App() {
               fetched.configuracionPlantel.usuarioAdmin ?? ''
             ) || configuredAdminUser;
           setSchoolState((prev) => {
+            const isRemoteEmpty =
+              fetched.estudiantes.length === 0 &&
+              fetched.boletas.length === 0 &&
+              fetched.maestras.length === 0;
             const next = reconcileBoletasWithIndicadoresBanco(
               migrateLegacySchoolState(
                 {
@@ -3141,6 +4085,26 @@ export default function App() {
                       : fetched.boletas.length === 0
                         ? {}
                         : undefined,
+                  profesoresExtraacademica:
+                    fetched.profesoresExtraacademica !== undefined
+                      ? fetched.profesoresExtraacademica
+                      : isRemoteEmpty
+                        ? []
+                        : prev.profesoresExtraacademica ?? [],
+                  extraacademicaIndicadoresBanco:
+                    fetched.extraacademicaIndicadoresBanco !== undefined
+                      ? fetched.extraacademicaIndicadoresBanco
+                      : fetched.estudiantes.length === 0 &&
+                          fetched.boletas.length === 0
+                        ? {}
+                        : prev.extraacademicaIndicadoresBanco ?? {},
+                  extraacademicaEvaluaciones:
+                    fetched.extraacademicaEvaluaciones !== undefined
+                      ? fetched.extraacademicaEvaluaciones
+                      : fetched.estudiantes.length === 0 &&
+                          fetched.boletas.length === 0
+                        ? {}
+                        : prev.extraacademicaEvaluaciones ?? {},
                   instrumentosEvaluacion:
                     fetched.instrumentosEvaluacion !== undefined
                       ? fetched.instrumentosEvaluacion
@@ -3170,20 +4134,134 @@ export default function App() {
         return mRaw === clean || (Boolean(normInput) && mNorm === normInput);
       });
 
-    let candidateList = schoolState.maestras;
+    let candidateList = schoolStateRef.current.maestras;
     let found = matchTeacher(candidateList);
 
     if (supabaseReady && (!found || !found.activa)) {
       const remoteRes = await fetchMaestrasFromSupabase(supabaseConfig);
       if (remoteRes.ok && remoteRes.maestras && remoteRes.maestras.length > 0) {
-        const normalizedRemote = normalizeExistingMaestrasSafe(remoteRes.maestras);
+        const normalizedRemote = normalizeExistingMaestrasSafe(
+          remoteRes.maestras,
+          configuredAdminUser
+        );
         candidateList = normalizedRemote;
         found = matchTeacher(candidateList);
         setSchoolState((prev) => ({ ...prev, maestras: normalizedRemote }));
       }
     }
 
-    if (!found) {
+    if (found) {
+      if (!found.activa) {
+        return {
+          ok: false,
+          error:
+            'Tu cuenta docente está inactiva en este momento. Contacta al Administrador del plantel.',
+        };
+      }
+
+      if (supabaseReady) {
+        const res = await fetchSchoolStateFromSupabase(
+          supabaseConfig,
+          starterTemplates[0]
+        );
+        if (res.ok && res.state) {
+          const fetched = res.state;
+          setSchoolState((prev) => {
+            const isRemoteEmpty =
+              fetched.estudiantes.length === 0 &&
+              fetched.boletas.length === 0 &&
+              fetched.maestras.length === 0;
+            const next = reconcileBoletasWithIndicadoresBanco(
+              migrateLegacySchoolState(
+                {
+                  ...fetched,
+                  indicadoresBanco:
+                    fetched.indicadoresBanco !== undefined
+                      ? fetched.indicadoresBanco
+                      : fetched.boletas.length === 0
+                        ? {}
+                        : undefined,
+                  profesoresExtraacademica:
+                    fetched.profesoresExtraacademica !== undefined
+                      ? fetched.profesoresExtraacademica
+                      : isRemoteEmpty
+                        ? []
+                        : prev.profesoresExtraacademica ?? [],
+                  extraacademicaIndicadoresBanco:
+                    fetched.extraacademicaIndicadoresBanco !== undefined
+                      ? fetched.extraacademicaIndicadoresBanco
+                      : fetched.estudiantes.length === 0 &&
+                          fetched.boletas.length === 0
+                        ? {}
+                        : prev.extraacademicaIndicadoresBanco ?? {},
+                  extraacademicaEvaluaciones:
+                    fetched.extraacademicaEvaluaciones !== undefined
+                      ? fetched.extraacademicaEvaluaciones
+                      : fetched.estudiantes.length === 0 &&
+                          fetched.boletas.length === 0
+                        ? {}
+                        : prev.extraacademicaEvaluaciones ?? {},
+                  instrumentosEvaluacion:
+                    fetched.instrumentosEvaluacion !== undefined
+                      ? fetched.instrumentosEvaluacion
+                      : prev.instrumentosEvaluacion ?? [],
+                },
+                starterTemplates[0]
+              )
+            );
+            schoolStateRef.current = next;
+            return next;
+          });
+        }
+      }
+
+      resetSessionWorkspace({
+        role: 'teacher',
+        displayName: found.nombre,
+        usuario: found.usuario,
+        grado: found.grado,
+        grados: getMaestraGrados(found),
+        maestraId: found.id,
+      });
+      return { ok: true };
+    }
+
+    // Buscar profesores de extraacadémica (Robótica, Inglés, Música)
+    const matchExtra = (
+      list: ProfesorExtraacademica[]
+    ): ProfesorExtraacademica | undefined =>
+      list.find((p) => {
+        const pRaw = p.usuario.trim().toLowerCase();
+        const pNorm = normalizeTeacherUsername(p.usuario);
+        return pRaw === clean || (Boolean(normInput) && pNorm === normInput);
+      });
+
+    let extraCandidates = schoolStateRef.current.profesoresExtraacademica ?? [];
+    let foundExtra = matchExtra(extraCandidates);
+
+    if (supabaseReady && (!foundExtra || !foundExtra.activa)) {
+      const remoteExtraRes =
+        await fetchProfesoresExtraacademicaFromSupabase(supabaseConfig);
+      if (
+        remoteExtraRes.ok &&
+        remoteExtraRes.profesores &&
+        remoteExtraRes.profesores.length > 0
+      ) {
+        const normalizedExtra = normalizeExistingProfesoresExtraSafe(
+          remoteExtraRes.profesores,
+          candidateList,
+          configuredAdminUser
+        );
+        extraCandidates = normalizedExtra;
+        foundExtra = matchExtra(extraCandidates);
+        setSchoolState((prev) => ({
+          ...prev,
+          profesoresExtraacademica: normalizedExtra,
+        }));
+      }
+    }
+
+    if (!foundExtra) {
       return {
         ok: false,
         error:
@@ -3191,11 +4269,11 @@ export default function App() {
       };
     }
 
-    if (!found.activa) {
+    if (!foundExtra.activa) {
       return {
         ok: false,
         error:
-          'Tu cuenta docente está inactiva en este momento. Contacta al Administrador del plantel.',
+          'Tu cuenta de extraacadémica está inactiva en este momento. Contacta al Administrador del plantel.',
       };
     }
 
@@ -3207,6 +4285,10 @@ export default function App() {
       if (res.ok && res.state) {
         const fetched = res.state;
         setSchoolState((prev) => {
+          const isRemoteEmpty =
+            fetched.estudiantes.length === 0 &&
+            fetched.boletas.length === 0 &&
+            fetched.maestras.length === 0;
           const next = reconcileBoletasWithIndicadoresBanco(
             migrateLegacySchoolState(
               {
@@ -3217,6 +4299,26 @@ export default function App() {
                     : fetched.boletas.length === 0
                       ? {}
                       : undefined,
+                profesoresExtraacademica:
+                  fetched.profesoresExtraacademica !== undefined
+                    ? fetched.profesoresExtraacademica
+                    : isRemoteEmpty
+                      ? []
+                      : prev.profesoresExtraacademica ?? [],
+                extraacademicaIndicadoresBanco:
+                  fetched.extraacademicaIndicadoresBanco !== undefined
+                    ? fetched.extraacademicaIndicadoresBanco
+                    : fetched.estudiantes.length === 0 &&
+                        fetched.boletas.length === 0
+                      ? {}
+                      : prev.extraacademicaIndicadoresBanco ?? {},
+                extraacademicaEvaluaciones:
+                  fetched.extraacademicaEvaluaciones !== undefined
+                    ? fetched.extraacademicaEvaluaciones
+                    : fetched.estudiantes.length === 0 &&
+                        fetched.boletas.length === 0
+                      ? {}
+                      : prev.extraacademicaEvaluaciones ?? {},
                 instrumentosEvaluacion:
                   fetched.instrumentosEvaluacion !== undefined
                     ? fetched.instrumentosEvaluacion
@@ -3232,12 +4334,12 @@ export default function App() {
     }
 
     resetSessionWorkspace({
-      role: 'teacher',
-      displayName: found.nombre,
-      usuario: found.usuario,
-      grado: found.grado,
-      grados: getMaestraGrados(found),
-      maestraId: found.id,
+      role: 'extraacademica',
+      displayName: foundExtra.nombre,
+      usuario: foundExtra.usuario,
+      grado: null,
+      materiaExtraacademica: foundExtra.materia,
+      extraTeacherId: foundExtra.id,
     });
     return { ok: true };
   };
@@ -3248,13 +4350,14 @@ export default function App() {
   }
 
   const visibleStudentsCount =
-    session.role === 'admin'
+    session.role === 'admin' || session.role === 'extraacademica'
       ? schoolState.estudiantes.length
       : schoolState.estudiantes.filter((e) =>
           hasSessionGradeAccess(session, e.grado)
         ).length;
 
   const handleOpenBoletaHeaderPanel = () => {
+    if (session.role === 'extraacademica') return;
     if (showBoletaHeaderEditor) {
       navigate(APP_ROUTES.boletas);
     } else {
@@ -3278,7 +4381,18 @@ export default function App() {
     navigate(APP_ROUTES.login, { replace: true });
   };
 
-  const navigateToSection = (sec: WorkspaceSection) => {
+  const navigateToSection = (
+    sec: WorkspaceSection,
+    targetGrado?: GradoEscolar | null
+  ) => {
+    if (session.role === 'extraacademica') {
+      if (sec === 'extraacademica_indicadores') {
+        navigate(getExtraIndicadoresRoute(targetGrado ?? undefined));
+      } else {
+        navigate(getExtraEvaluarRoute(targetGrado ?? undefined));
+      }
+      return;
+    }
     if (
       session.role === 'teacher' &&
       (sec === 'plantel_maestras' ||
@@ -3310,7 +4424,11 @@ export default function App() {
         globalSearchQuery={globalSearchQuery}
         onChangeGlobalSearchQuery={setGlobalSearchQuery}
         onSelectStudentFromGlobalSearch={(student) => {
-          navigate(getStudentBoletaRoute(student.id));
+          if (session.role === 'extraacademica') {
+            navigate(getExtraEvaluarRoute(student.grado, student.id));
+          } else {
+            navigate(getStudentBoletaRoute(student.id));
+          }
         }}
         activeTab={effectiveTab}
         schoolSection={schoolSection}
@@ -3338,7 +4456,7 @@ export default function App() {
               navigate(getRouteForWorkspace(tab, 'boletas'));
             }
           }}
-          onSelectSchoolSection={navigateToSection}
+          onSelectSchoolSection={(sec) => navigateToSection(sec)}
           onOpenBoletaHeaderPanel={handleOpenBoletaHeaderPanel}
           onOpenTeacherProfilePanel={handleOpenTeacherProfilePanel}
           onLogout={handleLogout}
@@ -3360,122 +4478,191 @@ export default function App() {
                 <div className="pt-1">
                   <button
                     type="button"
-                    onClick={() => navigate(APP_ROUTES.boletas, { replace: true })}
+                    onClick={() =>
+                      navigate(getDefaultRouteForSession(session), {
+                        replace: true,
+                      })
+                    }
                     className="px-4 py-2 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-lg transition-colors cursor-pointer"
                   >
-                    Volver a Estudiantes y Boletas
+                    {session.role === 'extraacademica'
+                      ? 'Volver a Evaluación extraacadémica'
+                      : 'Volver a Estudiantes y Boletas'}
                   </button>
                 </div>
               </div>
             </div>
+          ) : session.role === 'extraacademica' ? (
+            <ExtraacademicaWorkspaceView
+              session={session}
+              estudiantes={schoolState.estudiantes}
+              extraIndicadoresBanco={
+                schoolState.extraacademicaIndicadoresBanco ?? {}
+              }
+              extraEvaluaciones={schoolState.extraacademicaEvaluaciones ?? {}}
+              activeSection={
+                schoolSection === 'extraacademica_indicadores'
+                  ? 'extraacademica_indicadores'
+                  : 'extraacademica_evaluar'
+              }
+              onChangeSection={navigateToSection}
+              routeGrado={extraRouteGrado}
+              onChangeRouteGrado={(grado, section) => {
+                if (section === 'extraacademica_indicadores') {
+                  navigate(getExtraIndicadoresRoute(grado));
+                } else {
+                  navigate(getExtraEvaluarRoute(grado));
+                }
+              }}
+              selectedStudentIdFromUrl={extraRouteStudentId}
+              onSelectStudentIdInUrl={(studentId, grado) => {
+                navigate(
+                  getExtraEvaluarRoute(grado, studentId ?? undefined)
+                );
+              }}
+              onSaveExtraIndicatorsBank={handleSaveExtraIndicatorsBank}
+              onAddExtraIndicatorToGrades={handleAddExtraIndicatorToGrades}
+              onUpdateExtraEvaluacion={handleUpdateExtraEvaluacion}
+              supabaseSyncError={supabaseSyncError}
+              onDismissSupabaseSyncError={() => setSupabaseSyncError(null)}
+            />
           ) : effectiveTab === 'boletas' && (
             <SchoolBoletasView
-          session={session}
-          plantel={schoolState.configuracionPlantel}
-          maestras={schoolState.maestras}
-          estudiantes={schoolState.estudiantes}
-          boletas={schoolState.boletas}
-          gradeIndicatorsBank={gradeIndicatorsBank}
-          activeTemplate={doc}
-          activeSection={
-            session.role === 'teacher' &&
-            (schoolSection === 'plantel_maestras' ||
-              schoolSection === 'importar_pdfs' ||
-              schoolSection === 'instrumentos_beta')
-              ? 'boletas'
-              : schoolSection
-          }
-          onChangeSection={navigateToSection}
-          showBoletaHeaderEditor={showBoletaHeaderEditor}
-          onToggleBoletaHeaderEditor={handleOpenBoletaHeaderPanel}
-          onCloseBoletaHeaderEditor={() => navigate(APP_ROUTES.boletas)}
-          showTeacherProfileEditor={showTeacherProfileEditor}
-          onToggleTeacherProfileEditor={handleOpenTeacherProfilePanel}
-          onCloseTeacherProfileEditor={() => navigate(APP_ROUTES.boletas)}
-          onUpdatePlantel={handleUpdatePlantel}
-          onSaveAdminUsername={
-            session.role === 'admin' ? handleSaveAdminUsername : undefined
-          }
-          onVerifyAdminInDb={
-            session.role === 'admin' ? handleVerifyAdminInDb : undefined
-          }
-          onSaveMaestra={handleSaveMaestra}
-          onDeleteMaestra={handleDeleteMaestra}
-          onVerifyAndRepairTeachersInDb={
-            session.role === 'admin' ? handleVerifyAndRepairTeachersInDb : undefined
-          }
-          onUpdateOwnTeacherProfile={handleUpdateOwnTeacherProfile}
-          onUpdateGradeBoletaDefaults={handleUpdateGradeBoletaDefaults}
-          onUpdateGradeFechaEntrega={handleUpdateGradeFechaEntrega}
-          onSaveGradeIndicatorsBank={handleSaveGradeIndicatorsBank}
-          onAddIndicatorToGrades={handleAddIndicatorToGrades}
-          onCreateStudent={handleCreateStudent}
-          onUpdateStudent={handleUpdateStudent}
-          onUpdateBoleta={handleUpdateBoleta}
-          onDeleteStudent={handleDeleteStudent}
-          globalSearchQuery={globalSearchQuery}
-          onChangeGlobalSearchQuery={setGlobalSearchQuery}
-          selectedStudentId={selectedStudentId}
-          onSelectStudentId={(id) => {
-            if (id) {
-              navigate(getStudentBoletaRoute(id));
-            } else {
-              navigate(APP_ROUTES.boletas);
-            }
-          }}
-          routeGradeFilter={routeGradeFilter}
-          onRouteChangeGradeFilter={(grado) => {
-            navigate(getGradeBoletasRoute(grado));
-          }}
-          routeBankGrade={routeBankGrade}
-          onRouteChangeBankGrade={(grado) => {
-            navigate(getIndicadoresRoute(grado));
-          }}
-          onOpenTemplateEditor={
-            session.role === 'admin' ? () => navigate(APP_ROUTES.plantilla) : undefined
-          }
-          onRepairBoletaTable={
-            session.role === 'admin' ? () => handleRepairTables(false) : undefined
-          }
-          supabaseReady={supabaseReady}
-          supabaseSyncError={supabaseSyncError}
-          onDismissSupabaseSyncError={() => setSupabaseSyncError(null)}
-          onSyncDatabaseBeforeCheck={
-            session.role === 'admin' ? handleSyncDatabaseBeforeCheck : undefined
-          }
-          onBatchImportPdfRosters={
-            session.role === 'admin' ? handleBatchImportPdfRosters : undefined
-          }
-          onRetrySyncAllToSupabase={
-            supabaseReady
-              ? async () => {
-                  const res = await syncAllStateToSupabase(supabaseConfig, {
-                    ...schoolStateRef.current,
-                    indicadoresBanco: buildGradeIndicatorsMap(
-                      schoolStateRef.current
-                    ),
-                  });
-                  if (res.ok) {
-                    setSupabaseSyncError(null);
-                  } else {
-                    setSupabaseSyncError(res.message);
-                  }
-                  return res;
+              session={session}
+              plantel={schoolState.configuracionPlantel}
+              maestras={schoolState.maestras}
+              estudiantes={schoolState.estudiantes}
+              boletas={schoolState.boletas}
+              gradeIndicatorsBank={gradeIndicatorsBank}
+              activeTemplate={doc}
+              activeSection={
+                session.role === 'teacher' &&
+                (schoolSection === 'plantel_maestras' ||
+                  schoolSection === 'importar_pdfs' ||
+                  schoolSection === 'instrumentos_beta')
+                  ? 'boletas'
+                  : schoolSection
+              }
+              onChangeSection={navigateToSection}
+              showBoletaHeaderEditor={showBoletaHeaderEditor}
+              onToggleBoletaHeaderEditor={handleOpenBoletaHeaderPanel}
+              onCloseBoletaHeaderEditor={() => navigate(APP_ROUTES.boletas)}
+              showTeacherProfileEditor={showTeacherProfileEditor}
+              onToggleTeacherProfileEditor={handleOpenTeacherProfilePanel}
+              onCloseTeacherProfileEditor={() => navigate(APP_ROUTES.boletas)}
+              onUpdatePlantel={handleUpdatePlantel}
+              onSaveAdminUsername={
+                session.role === 'admin' ? handleSaveAdminUsername : undefined
+              }
+              onVerifyAdminInDb={
+                session.role === 'admin' ? handleVerifyAdminInDb : undefined
+              }
+              onSaveMaestra={handleSaveMaestra}
+              onDeleteMaestra={handleDeleteMaestra}
+              onVerifyAndRepairTeachersInDb={
+                session.role === 'admin'
+                  ? handleVerifyAndRepairTeachersInDb
+                  : undefined
+              }
+              onUpdateOwnTeacherProfile={handleUpdateOwnTeacherProfile}
+              onUpdateGradeBoletaDefaults={handleUpdateGradeBoletaDefaults}
+              onUpdateGradeFechaEntrega={handleUpdateGradeFechaEntrega}
+              onSaveGradeIndicatorsBank={handleSaveGradeIndicatorsBank}
+              onAddIndicatorToGrades={handleAddIndicatorToGrades}
+              onCreateStudent={handleCreateStudent}
+              onUpdateStudent={handleUpdateStudent}
+              onUpdateBoleta={handleUpdateBoleta}
+              onDeleteStudent={handleDeleteStudent}
+              globalSearchQuery={globalSearchQuery}
+              onChangeGlobalSearchQuery={setGlobalSearchQuery}
+              selectedStudentId={selectedStudentId}
+              onSelectStudentId={(id) => {
+                if (id) {
+                  navigate(getStudentBoletaRoute(id));
+                } else {
+                  navigate(APP_ROUTES.boletas);
                 }
-              : undefined
-          }
-          onOpenClearDatabaseModal={
-            session.role === 'admin' ? () => setClearDbModalOpen(true) : undefined
-          }
-          instrumentosEvaluacion={schoolState.instrumentosEvaluacion ?? []}
-          onSaveInstrumentoEvaluacion={
-            session.role === 'admin' ? handleSaveInstrumentoEvaluacion : undefined
-          }
-          onDeleteInstrumentoEvaluacion={
-            session.role === 'admin' ? handleDeleteInstrumentoEvaluacion : undefined
-          }
-        />
-      )}
+              }}
+              routeGradeFilter={routeGradeFilter}
+              onRouteChangeGradeFilter={(grado) => {
+                navigate(getGradeBoletasRoute(grado));
+              }}
+              routeBankGrade={routeBankGrade}
+              onRouteChangeBankGrade={(grado) => {
+                navigate(getIndicadoresRoute(grado));
+              }}
+              onOpenTemplateEditor={
+                session.role === 'admin'
+                  ? () => navigate(APP_ROUTES.plantilla)
+                  : undefined
+              }
+              onRepairBoletaTable={
+                session.role === 'admin'
+                  ? () => handleRepairTables(false)
+                  : undefined
+              }
+              supabaseReady={supabaseReady}
+              supabaseSyncError={supabaseSyncError}
+              onDismissSupabaseSyncError={() => setSupabaseSyncError(null)}
+              onSyncDatabaseBeforeCheck={
+                session.role === 'admin'
+                  ? handleSyncDatabaseBeforeCheck
+                  : undefined
+              }
+              onBatchImportPdfRosters={
+                session.role === 'admin'
+                  ? handleBatchImportPdfRosters
+                  : undefined
+              }
+              onRetrySyncAllToSupabase={
+                supabaseReady
+                  ? async () => {
+                      const res = await syncAllStateToSupabase(supabaseConfig, {
+                        ...schoolStateRef.current,
+                        indicadoresBanco: buildGradeIndicatorsMap(
+                          schoolStateRef.current
+                        ),
+                      });
+                      if (res.ok) {
+                        setSupabaseSyncError(null);
+                      } else {
+                        setSupabaseSyncError(res.message);
+                      }
+                      return res;
+                    }
+                  : undefined
+              }
+              onOpenClearDatabaseModal={
+                session.role === 'admin'
+                  ? () => setClearDbModalOpen(true)
+                  : undefined
+              }
+              instrumentosEvaluacion={schoolState.instrumentosEvaluacion ?? []}
+              onSaveInstrumentoEvaluacion={
+                session.role === 'admin'
+                  ? handleSaveInstrumentoEvaluacion
+                  : undefined
+              }
+              onDeleteInstrumentoEvaluacion={
+                session.role === 'admin'
+                  ? handleDeleteInstrumentoEvaluacion
+                  : undefined
+              }
+              profesoresExtraacademica={
+                schoolState.profesoresExtraacademica ?? []
+              }
+              extraIndicadoresBanco={
+                schoolState.extraacademicaIndicadoresBanco ?? {}
+              }
+              extraEvaluaciones={schoolState.extraacademicaEvaluaciones ?? {}}
+              onSaveProfesorExtra={
+                session.role === 'admin' ? handleSaveProfesorExtra : undefined
+              }
+              onDeleteProfesorExtra={
+                session.role === 'admin' ? handleDeleteProfesorExtra : undefined
+              }
+            />
+          )}
 
       {!isNotFoundRoute && effectiveTab === 'editor' && session.role === 'admin' && (
         <>
@@ -3673,6 +4860,10 @@ export default function App() {
                 fetchedJson === migratedJson ? migratedJson : null;
               hasLoadedRemoteRef.current = true;
               setSchoolState((prev) => {
+                const isRemoteEmpty =
+                  fetched.estudiantes.length === 0 &&
+                  fetched.boletas.length === 0 &&
+                  fetched.maestras.length === 0;
                 const next = reconcileBoletasWithIndicadoresBanco({
                   ...migrated,
                   indicadoresBanco:
@@ -3681,6 +4872,26 @@ export default function App() {
                       : fetched.boletas.length === 0
                         ? {}
                         : undefined,
+                  profesoresExtraacademica:
+                    fetched.profesoresExtraacademica !== undefined
+                      ? migrated.profesoresExtraacademica
+                      : isRemoteEmpty
+                        ? []
+                        : prev.profesoresExtraacademica ?? [],
+                  extraacademicaIndicadoresBanco:
+                    fetched.extraacademicaIndicadoresBanco !== undefined
+                      ? fetched.extraacademicaIndicadoresBanco
+                      : fetched.estudiantes.length === 0 &&
+                          fetched.boletas.length === 0
+                        ? {}
+                        : prev.extraacademicaIndicadoresBanco ?? {},
+                  extraacademicaEvaluaciones:
+                    fetched.extraacademicaEvaluaciones !== undefined
+                      ? fetched.extraacademicaEvaluaciones
+                      : fetched.estudiantes.length === 0 &&
+                          fetched.boletas.length === 0
+                        ? {}
+                        : prev.extraacademicaEvaluaciones ?? {},
                   instrumentosEvaluacion:
                     fetched.instrumentosEvaluacion !== undefined
                       ? fetched.instrumentosEvaluacion
@@ -3708,6 +4919,12 @@ export default function App() {
 
       <DeveloperFooter variant="bar" />
 
+      <SaveStatusToast
+        status={saveToast.status}
+        message={saveToast.message}
+        onDismiss={dismissSaveToast}
+      />
+
       {session.role === 'admin' && (
         <>
           <TemplatesModal
@@ -3734,6 +4951,7 @@ export default function App() {
             boletasCount={schoolState.boletas.length}
             indicatorsCount={totalIndicatorsBankCount}
             maestrasCount={schoolState.maestras.length}
+            extraTeachersCount={(schoolState.profesoresExtraacademica ?? []).length}
             supabaseReady={supabaseReady}
             onClose={() => setClearDbModalOpen(false)}
             onConfirmClear={handleClearDatabase}

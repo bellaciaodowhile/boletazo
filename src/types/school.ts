@@ -157,6 +157,28 @@ export interface IndicadorBase {
   area: string;
   descripcion: string;
   vineta?: IndicadorVineta;
+  /**
+   * undefined = aplica a todos los estudiantes del grado (actuales y futuros).
+   * string[] = aplica únicamente a los estudiantes con esos IDs.
+   */
+  estudianteIds?: string[];
+}
+
+export function normalizeEstudianteIds(
+  ids?: string[] | null
+): string[] | undefined {
+  if (!Array.isArray(ids)) return undefined;
+  return Array.from(
+    new Set(ids.map((id) => String(id).trim()).filter(Boolean))
+  );
+}
+
+export function doesIndicatorApplyToStudent(
+  indicator: Pick<IndicadorBase, 'estudianteIds'>,
+  studentId: string
+): boolean {
+  if (!Array.isArray(indicator.estudianteIds)) return true;
+  return indicator.estudianteIds.includes(studentId);
 }
 
 export interface IndicadorEvaluado {
@@ -223,26 +245,76 @@ export interface PlantillaFpdfRecord {
   updatedAt: string;
 }
 
-export type UserRole = 'admin' | 'teacher';
+export type MateriaExtraacademica = 'Robótica' | 'Inglés' | 'Música';
+
+export const MATERIAS_EXTRAACADEMICAS: MateriaExtraacademica[] = [
+  'Robótica',
+  'Inglés',
+  'Música',
+];
+
+export function isMateriaExtraacademica(
+  value: unknown
+): value is MateriaExtraacademica {
+  return value === 'Robótica' || value === 'Inglés' || value === 'Música';
+}
+
+export interface ProfesorExtraacademica {
+  id: string;
+  nombre: string;
+  materia: MateriaExtraacademica;
+  usuario: string;
+  activa: boolean;
+  createdAt: string;
+}
+
+export function compareProfesoresExtraacademica(
+  a: { materia: MateriaExtraacademica; nombre: string },
+  b: { materia: MateriaExtraacademica; nombre: string }
+): number {
+  const matDiff =
+    MATERIAS_EXTRAACADEMICAS.indexOf(a.materia) -
+    MATERIAS_EXTRAACADEMICAS.indexOf(b.materia);
+  if (matDiff !== 0) return matDiff;
+  return a.nombre.localeCompare(b.nombre, 'es', { sensitivity: 'base' });
+}
+
+export type ExtraacademicaIndicadoresBanco = Partial<
+  Record<MateriaExtraacademica, Partial<Record<GradoEscolar, IndicadorBase[]>>>
+>;
+
+export type ExtraacademicaEvaluacionesMap = Record<
+  string,
+  Record<string, IndicadorNivel | ''>
+>;
+
+export type UserRole = 'admin' | 'teacher' | 'extraacademica';
 
 export type WorkspaceSection =
   | 'boletas'
   | 'indicadores'
   | 'plantel_maestras'
   | 'importar_pdfs'
-  | 'instrumentos_beta';
+  | 'instrumentos_beta'
+  | 'extraacademica_evaluar'
+  | 'extraacademica_indicadores';
 
 export interface UserSession {
   role: UserRole;
   displayName: string;
   usuario: string;
-  grado: GradoEscolar | null; // null para Administrador; grado principal para Maestra
+  grado: GradoEscolar | null; // null para Administrador y Extraacadémica; grado principal para Maestra
   grados?: GradoEscolar[]; // Para maestra compartida (ej. los 3 niveles de Educación Inicial)
   maestraId?: string;
+  materiaExtraacademica?: MateriaExtraacademica;
+  extraTeacherId?: string;
 }
 
 export function getSessionGrados(session: UserSession | null): GradoEscolar[] {
-  if (!session || session.role === 'admin') return [...GRADOS_ESCOLARES];
+  if (!session) return [];
+  if (session.role === 'admin' || session.role === 'extraacademica') {
+    return [...GRADOS_ESCOLARES];
+  }
   if (session.grados && session.grados.length > 0) {
     return session.grados;
   }
@@ -257,16 +329,19 @@ export function hasSessionGradeAccess(
   grado: GradoEscolar
 ): boolean {
   if (!session) return false;
-  if (session.role === 'admin') return true;
+  if (session.role === 'admin' || session.role === 'extraacademica') return true;
   return getSessionGrados(session).includes(grado);
 }
 
 export interface SchoolDatabaseState {
   configuracionPlantel: ConfiguracionPlantel;
   maestras: Maestra[];
+  profesoresExtraacademica?: ProfesorExtraacademica[];
   estudiantes: Estudiante[];
   boletas: BoletaInforme[];
   indicadoresBanco?: Partial<Record<GradoEscolar, IndicadorBase[]>>;
+  extraacademicaIndicadoresBanco?: ExtraacademicaIndicadoresBanco;
+  extraacademicaEvaluaciones?: ExtraacademicaEvaluacionesMap;
   instrumentosEvaluacion?: InstrumentoEvaluacion[];
   plantillaActiva: TemplateDocument;
 }

@@ -7,6 +7,7 @@ interface ClearDatabaseModalProps {
   boletasCount: number;
   indicatorsCount: number;
   maestrasCount: number;
+  extraTeachersCount?: number;
   supabaseReady: boolean;
   onClose: () => void;
   onConfirmClear: (options: {
@@ -22,6 +23,7 @@ export const ClearDatabaseModal: React.FC<ClearDatabaseModalProps> = ({
   boletasCount,
   indicatorsCount,
   maestrasCount,
+  extraTeachersCount = 0,
   supabaseReady,
   onClose,
   onConfirmClear,
@@ -208,7 +210,14 @@ export const ClearDatabaseModal: React.FC<ClearDatabaseModalProps> = ({
                 />
                 <span className="text-xs text-slate-700 leading-relaxed">
                   <strong>Opcional:</strong> También eliminar las{' '}
-                  <strong>{maestrasCount}</strong> cuentas de maestras registradas.
+                  <strong>{maestrasCount}</strong> cuentas de maestras
+                  {extraTeachersCount > 0 ? (
+                    <>
+                      {' '}
+                      y los <strong>{extraTeachersCount}</strong> profesores de extraacadémica
+                    </>
+                  ) : null}{' '}
+                  registrados.
                 </span>
               </label>
 
@@ -288,7 +297,10 @@ export const ClearDatabaseModal: React.FC<ClearDatabaseModalProps> = ({
                   Estás a un clic de borrar <strong>{estudiantesCount}</strong> estudiantes,{' '}
                   <strong>{boletasCount}</strong> boletas y{' '}
                   <strong>{indicatorsCount}</strong> indicadores
-                  {includeMaestras ? ` junto con ${maestrasCount} maestras` : ''}.
+                  {includeMaestras
+                    ? ` junto con ${maestrasCount} maestras${extraTeachersCount > 0 ? ` y ${extraTeachersCount} profesores de extraacadémica` : ''}`
+                    : ''}
+                  .
                   {supabaseReady
                     ? ' Los datos en Supabase también se borrarán inmediatamente.'
                     : ''}
