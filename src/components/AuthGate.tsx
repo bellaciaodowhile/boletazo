@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { ArrowRight, Loader2, Play, X } from 'lucide-react';
+import { AlertCircle, ArrowRight, Loader2, Play, X } from 'lucide-react';
 import { DeveloperFooter } from './DeveloperFooter';
 
 interface AuthGateProps {
@@ -8,20 +8,28 @@ interface AuthGateProps {
   ) => Promise<{ ok: boolean; error?: string }>;
 }
 
-const JUMPSHARE_EMBED_URL = 'https://jumpshare.com/embed/fwI8SsHoxQGnz9cCdapX';
+const LOCAL_VIDEO_SRC = '/demo.mp4';
+const LOCAL_PREVIEW_SRC = '/demo-preview.jpg';
 
 export const AuthGate: React.FC<AuthGateProps> = ({ onVerifyAndLogin }) => {
   const [usuarioInput, setUsuarioInput] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
   const [isVerifying, setIsVerifying] = useState(false);
   const [videoModalOpen, setVideoModalOpen] = useState(false);
+  const [videoLoadError, setVideoLoadError] = useState(false);
+  const [previewImgError, setPreviewImgError] = useState(false);
   const fullscreenContainerRef = useRef<HTMLDivElement | null>(null);
+  const videoRef = useRef<HTMLVideoElement | null>(null);
 
   const openFullscreenVideo = () => {
+    setVideoLoadError(false);
     setVideoModalOpen(true);
   };
 
   const closeFullscreenVideo = () => {
+    if (videoRef.current) {
+      videoRef.current.pause();
+    }
     if (document.fullscreenElement) {
       void document.exitFullscreen?.().catch(() => {
         // Ignore if browser rejects exitFullscreen
@@ -76,24 +84,36 @@ export const AuthGate: React.FC<AuthGateProps> = ({ onVerifyAndLogin }) => {
     }
   };
 
+  const renderPreviewMedia = () => {
+    if (!previewImgError) {
+      return (
+        <img
+          src={LOCAL_PREVIEW_SRC}
+          alt="Previsualización del video de demostración"
+          draggable={false}
+          onError={() => setPreviewImgError(true)}
+          className="absolute inset-0 w-full h-full object-cover object-center select-none"
+        />
+      );
+    }
+    return (
+      <div
+        aria-hidden="true"
+        className="absolute inset-0 w-full h-full bg-gradient-to-br from-slate-900 via-blue-950 to-slate-900"
+      />
+    );
+  };
+
   return (
     <div className="min-h-[100dvh] w-full grid grid-cols-1 lg:grid-cols-2 bg-white">
-      {/* Mitad izquierda (escritorio lg+): Previsualización del video sin controles ni título superior + botón Play azul */}
+      {/* Mitad izquierda (escritorio lg+): Previsualización estática full-bleed (el video solo carga al pulsar Play) */}
       <div className="hidden lg:flex relative h-[100dvh] w-full bg-slate-950 overflow-hidden items-center justify-center">
-        {!videoModalOpen && (
-          <iframe
-            src={JUMPSHARE_EMBED_URL}
-            title="Previsualización del video"
-            tabIndex={-1}
-            aria-hidden="true"
-            className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[max(100%,177.78dvh)] h-[max(100dvh,28.125vw)] scale-[1.18] border-0 pointer-events-none select-none"
-          />
-        )}
+        {renderPreviewMedia()}
         <button
           type="button"
           onClick={openFullscreenVideo}
           aria-label="Reproducir video en pantalla completa"
-          className="absolute inset-0 z-10 flex items-center justify-center bg-slate-950/20 hover:bg-slate-950/10 transition-colors cursor-pointer group"
+          className="absolute inset-0 z-10 flex items-center justify-center bg-slate-950/15 hover:bg-slate-950/5 transition-colors cursor-pointer group"
         >
           <span className="w-24 h-24 rounded-full bg-blue-600 group-hover:bg-blue-500 group-active:scale-95 text-white flex items-center justify-center shadow-2xl shadow-blue-950/80 ring-8 ring-blue-500/25 transition-all">
             <Play className="w-10 h-10 fill-current ml-1" />
@@ -167,20 +187,12 @@ export const AuthGate: React.FC<AuthGateProps> = ({ onVerifyAndLogin }) => {
           {/* Previsualización del video en pantallas pequeñas con botón Play azul */}
           <div className="lg:hidden mt-6 pt-5 border-t border-slate-100">
             <div className="relative w-full aspect-video rounded-xl overflow-hidden bg-slate-950 border border-slate-200 shadow-sm">
-              {!videoModalOpen && (
-                <iframe
-                  src={JUMPSHARE_EMBED_URL}
-                  title="Previsualización del video"
-                  tabIndex={-1}
-                  aria-hidden="true"
-                  className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-full h-full scale-[1.18] border-0 pointer-events-none select-none"
-                />
-              )}
+              {renderPreviewMedia()}
               <button
                 type="button"
                 onClick={openFullscreenVideo}
                 aria-label="Reproducir video en pantalla completa"
-                className="absolute inset-0 z-10 flex items-center justify-center bg-slate-950/20 hover:bg-slate-950/10 transition-colors cursor-pointer group"
+                className="absolute inset-0 z-10 flex items-center justify-center bg-slate-950/15 hover:bg-slate-950/5 transition-colors cursor-pointer group"
               >
                 <span className="w-16 h-16 rounded-full bg-blue-600 group-hover:bg-blue-500 text-white flex items-center justify-center shadow-xl shadow-blue-950/60 ring-4 ring-blue-500/25 transition-transform group-active:scale-95">
                   <Play className="w-7 h-7 fill-current ml-0.5" />
@@ -193,11 +205,11 @@ export const AuthGate: React.FC<AuthGateProps> = ({ onVerifyAndLogin }) => {
         </div>
       </main>
 
-      {/* Vista a pantalla completa al pulsar Play (recorta barra superior con título y controles inferiores) */}
+      {/* Modal de video local a pantalla completa: el archivo /demo.mp4 solo se solicita al pulsar Play */}
       {videoModalOpen && (
         <div
           ref={fullscreenContainerRef}
-          className="fixed inset-0 z-50 bg-black overflow-hidden"
+          className="fixed inset-0 z-50 bg-black flex items-center justify-center overflow-hidden"
           role="dialog"
           aria-modal="true"
           aria-label="Video en pantalla completa"
@@ -206,19 +218,55 @@ export const AuthGate: React.FC<AuthGateProps> = ({ onVerifyAndLogin }) => {
             type="button"
             onClick={closeFullscreenVideo}
             aria-label="Cerrar video"
-            className="fixed top-4 right-4 z-20 p-2.5 text-white/85 hover:text-white bg-slate-900/75 hover:bg-slate-800 rounded-full cursor-pointer transition-colors"
+            className="fixed top-4 right-4 z-20 p-2.5 text-white/90 hover:text-white bg-slate-900/80 hover:bg-slate-800 rounded-full cursor-pointer transition-colors"
           >
             <X className="w-5 h-5" />
           </button>
 
-          <iframe
-            id="js_video_iframe"
-            src={JUMPSHARE_EMBED_URL}
-            title="Video de presentación"
-            allow="autoplay; fullscreen; picture-in-picture"
-            allowFullScreen
-            className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[max(100vw,177.78dvh)] h-[max(100dvh,56.25vw)] scale-[1.18] border-0"
-          />
+          {videoLoadError ? (
+            <div className="max-w-md mx-4 p-6 rounded-xl bg-slate-900 border border-slate-700 text-center space-y-3 text-white">
+              <div className="w-11 h-11 rounded-full bg-amber-500/15 text-amber-400 flex items-center justify-center mx-auto">
+                <AlertCircle className="w-6 h-6" />
+              </div>
+              <h2 className="text-sm font-bold">
+                Video local no encontrado en public/demo.mp4
+              </h2>
+              <p className="text-xs text-slate-300 leading-relaxed">
+                Copia tu video MP4 dentro de la carpeta{' '}
+                <code className="px-1.5 py-0.5 rounded bg-slate-800 text-blue-300">
+                  public/
+                </code>{' '}
+                del proyecto con el nombre{' '}
+                <code className="px-1.5 py-0.5 rounded bg-slate-800 text-blue-300">
+                  demo.mp4
+                </code>{' '}
+                (ruta final:{' '}
+                <code className="px-1.5 py-0.5 rounded bg-slate-800 text-blue-300">
+                  public/demo.mp4
+                </code>
+                ).
+              </p>
+              <button
+                type="button"
+                onClick={closeFullscreenVideo}
+                className="px-4 py-2 text-xs font-semibold bg-blue-600 hover:bg-blue-500 text-white rounded-lg cursor-pointer"
+              >
+                Cerrar
+              </button>
+            </div>
+          ) : (
+            <video
+              ref={videoRef}
+              src={LOCAL_VIDEO_SRC}
+              poster={previewImgError ? undefined : LOCAL_PREVIEW_SRC}
+              controls
+              autoPlay
+              playsInline
+              preload="auto"
+              onError={() => setVideoLoadError(true)}
+              className="w-full h-full object-contain bg-black"
+            />
+          )}
         </div>
       )}
     </div>

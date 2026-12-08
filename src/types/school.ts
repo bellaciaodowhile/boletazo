@@ -340,6 +340,8 @@ export interface SchoolDatabaseState {
   estudiantes: Estudiante[];
   boletas: BoletaInforme[];
   indicadoresBanco?: Partial<Record<GradoEscolar, IndicadorBase[]>>;
+  indicadoresOrdenPorGrado?: Partial<Record<GradoEscolar, string[]>>;
+  indicadoresOrdenPorEstudiante?: Record<string, string[]>;
   extraacademicaIndicadoresBanco?: ExtraacademicaIndicadoresBanco;
   extraacademicaEvaluaciones?: ExtraacademicaEvaluacionesMap;
   instrumentosEvaluacion?: InstrumentoEvaluacion[];

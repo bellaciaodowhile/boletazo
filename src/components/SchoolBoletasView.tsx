@@ -25,7 +25,6 @@ import {
   Search,
   Share2,
   ShieldAlert,
-  Sparkles,
   Trash2,
   UserCheck,
   UserCog,
@@ -74,6 +73,13 @@ import {
   downloadBoletaPdf,
   getBoletaPdfBlob,
 } from '../utils/clientPdfRenderer';
+import {
+  buildBoletaWithExtraacademica,
+  buildUnifiedGradeIndicators,
+  getEffectiveIndicatorOrderIds,
+  getExtraacademicaIndicadoresForStudent,
+  sortByIndicatorOrder,
+} from '../utils/boletaMapper';
 import { AdminInstrumentosBetaView } from './AdminInstrumentosBetaView';
 import {
   AdminPdfImportView,
@@ -206,6 +212,35 @@ interface SchoolBoletasViewProps {
     profesor: ProfesorExtraacademica
   ) => Promise<{ ok: boolean; error?: string }> | void;
   onDeleteProfesorExtra?: (id: string) => void;
+  onSaveExtraIndicatorsBank?: (
+    materia: MateriaExtraacademica,
+    grado: GradoEscolar,
+    nextBank: IndicadorBase[]
+  ) => Promise<{ ok: boolean; error?: string }> | void;
+  onAddExtraIndicatorToGrades?: (
+    materia: MateriaExtraacademica,
+    targetGrados: GradoEscolar[],
+    indicator: Omit<IndicadorBase, 'id'>
+  ) => {
+    ok: boolean;
+    duplicates?: Array<{ grado: GradoEscolar; existing: IndicadorBase }>;
+  };
+  onUpdateExtraEvaluacion?: (
+    studentId: string,
+    indicadorId: string,
+    nivel: IndicadorNivel | ''
+  ) => void;
+  indicadoresOrdenPorGrado?: Partial<Record<GradoEscolar, string[]>>;
+  indicadoresOrdenPorEstudiante?: Record<string, string[]>;
+  onSaveGradeIndicatorsOrder?: (
+    grado: GradoEscolar,
+    orderedIds: string[],
+    nextGradeBank?: IndicadorBase[]
+  ) => Promise<{ ok: boolean; error?: string }> | void;
+  onSaveStudentIndicatorsOrder?: (
+    studentId: string,
+    orderedIds: string[] | null
+  ) => Promise<{ ok: boolean; error?: string }> | void;
 }
 
 function isoDateToSlash(iso: string): string {
@@ -263,7 +298,8 @@ const LiteralCheckGroup: React.FC<{
   value: IndicadorNivel | '';
   vineta?: IndicadorVineta;
   onChange: (nivel: IndicadorNivel) => void;
-}> = ({ label, value, vineta, onChange }) => {
+  disabled?: boolean;
+}> = ({ label, value, vineta, onChange, disabled = false }) => {
   return (
     <div className="space-y-1.5">
       <span className="block text-[11px] font-semibold text-slate-700">
@@ -272,6 +308,7 @@ const LiteralCheckGroup: React.FC<{
       <div
         role="radiogroup"
         aria-label={label}
+        aria-disabled={disabled}
         className="grid grid-cols-2 sm:grid-cols-4 gap-1.5"
       >
         {NIVELES_INDICADOR.map((nivel) => {
@@ -283,11 +320,18 @@ const LiteralCheckGroup: React.FC<{
               type="button"
               role="radio"
               aria-checked={checked}
-              onClick={() => onChange(nivel)}
-              className={`flex items-center gap-2 px-2.5 py-2 sm:py-1.5 text-xs font-medium rounded-lg border transition-all text-left cursor-pointer ${
+              disabled={disabled}
+              onClick={() => {
+                if (!disabled) onChange(nivel);
+              }}
+              className={`flex items-center gap-2 px-2.5 py-2 sm:py-1.5 text-xs font-medium rounded-lg border transition-all text-left ${
+                disabled ? 'cursor-default' : 'cursor-pointer'
+              } ${
                 checked
                   ? style.activeButton
-                  : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50 hover:border-slate-300'
+                  : disabled
+                    ? 'bg-slate-50/70 border-slate-200 text-slate-400 opacity-75'
+                    : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50 hover:border-slate-300'
               }`}
             >
               <span
@@ -295,7 +339,9 @@ const LiteralCheckGroup: React.FC<{
                 className={`w-4 h-4 rounded border flex items-center justify-center shrink-0 transition-colors ${
                   checked
                     ? style.activeBox
-                    : 'bg-white border-slate-300 text-transparent'
+                    : disabled
+                      ? 'bg-slate-100 border-slate-200 text-transparent'
+                      : 'bg-white border-slate-300 text-transparent'
                 }`}
               >
                 <IndicadorVinetaIcon
@@ -369,6 +415,13 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
   extraEvaluaciones = {},
   onSaveProfesorExtra,
   onDeleteProfesorExtra,
+  onSaveExtraIndicatorsBank,
+  onAddExtraIndicatorToGrades,
+  onUpdateExtraEvaluacion,
+  indicadoresOrdenPorGrado = {},
+  indicadoresOrdenPorEstudiante = {},
+  onSaveGradeIndicatorsOrder,
+  onSaveStudentIndicatorsOrder,
 }) => {
   const isAdmin = session.role === 'admin';
   const teacherGrados = useMemo(() => getSessionGrados(session), [session]);
@@ -396,7 +449,14 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
     }
     return session.grado ?? availableGradosForUser[0] ?? '1er Grado';
   });
+  const [bankAreaMode, setBankAreaMode] = useState<'general' | MateriaExtraacademica>('general');
   const [showNewStudentForm, setShowNewStudentForm] = useState(false);
+
+  useEffect(() => {
+    if (!isAdmin && bankAreaMode !== 'general') {
+      setBankAreaMode('general');
+    }
+  }, [isAdmin, bankAreaMode]);
 
   useEffect(() => {
     if (!routeGradeFilter) return;
@@ -508,7 +568,8 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
   const [addIndTargetGrades, setAddIndTargetGrades] = useState<GradoEscolar[]>([
     session.grado ?? availableGradosForUser[0] ?? '1er Grado',
   ]);
-  const [addIndStudentScope, setAddIndStudentScope] = useState<'all' | 'specific'>('all');
+  const [addIndStudentScope, setAddIndStudentScope] = useState<'all' | 'one' | 'specific'>('all');
+  const [addIndSingleStudentId, setAddIndSingleStudentId] = useState<string>('');
   const [addIndSelectedStudentIds, setAddIndSelectedStudentIds] = useState<string[]>([]);
   const [addIndStudentSearch, setAddIndStudentSearch] = useState('');
   const [addIndFeedback, setAddIndFeedback] = useState<string | null>(null);
@@ -530,11 +591,15 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
     descripcion: string;
     matches: Array<{ grado: GradoEscolar; existing: IndicadorBase }>;
     requestedStudentIds?: string[];
+    extraMateria?: MateriaExtraacademica | null;
   } | null>(null);
 
   // Drag-and-drop state for indicator reordering inside the grade indicator bank
   const [draggingIndIndex, setDraggingIndIndex] = useState<number | null>(null);
   const [dragOverIndIndex, setDragOverIndIndex] = useState<number | null>(null);
+  // Drag-and-drop state for per-student indicator reordering inside boleta evaluation
+  const [draggingEvalIndex, setDraggingEvalIndex] = useState<number | null>(null);
+  const [dragOverEvalIndex, setDragOverEvalIndex] = useState<number | null>(null);
 
   // Per-indicator edit draft and explicit save feedback
   const [editingIndDrafts, setEditingIndDrafts] = useState<
@@ -559,6 +624,8 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
 
   // Quick-add indicator directly for the currently selected student in "Estudiantes y Boletas"
   const [quickStudentIndOpen, setQuickStudentIndOpen] = useState(false);
+  const [quickIndTab, setQuickIndTab] = useState<'create' | 'existing'>('create');
+  const [quickIndOptionsOpen, setQuickIndOptionsOpen] = useState(false);
   const [quickIndArea, setQuickIndArea] = useState('Lenguaje');
   const [quickIndDesc, setQuickIndDesc] = useState('');
   const [quickIndVineta, setQuickIndVineta] = useState<IndicadorVineta>('check');
@@ -626,6 +693,51 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
         : null,
     [boletas, selectedStudent]
   );
+
+  const selectedBoletaForDocument = useMemo(
+    () =>
+      selectedBoleta
+        ? buildBoletaWithExtraacademica(
+            selectedBoleta,
+            extraIndicadoresBanco,
+            extraEvaluaciones,
+            indicadoresOrdenPorGrado,
+            indicadoresOrdenPorEstudiante
+          )
+        : null,
+    [
+      selectedBoleta,
+      extraIndicadoresBanco,
+      extraEvaluaciones,
+      indicadoresOrdenPorGrado,
+      indicadoresOrdenPorEstudiante,
+    ]
+  );
+
+  const selectedStudentExtraAreas = useMemo(() => {
+    if (!selectedStudent) return [];
+    const studentExtraEvals = extraEvaluaciones[selectedStudent.id] ?? {};
+    return MATERIAS_EXTRAACADEMICAS.map((materia) => {
+      const bank = extraIndicadoresBanco[materia]?.[selectedStudent.grado] ?? [];
+      const applicable = bank.filter((ind) =>
+        doesIndicatorApplyToStudent(ind, selectedStudent.id)
+      );
+      const areaTeachers = profesoresExtraacademica
+        .filter((p) => p.activa && p.materia === materia)
+        .map((p) => p.nombre);
+      return {
+        materia,
+        applicable,
+        areaTeachers,
+        studentExtraEvals,
+      };
+    }).filter((entry) => entry.applicable.length > 0);
+  }, [
+    selectedStudent,
+    extraIndicadoresBanco,
+    extraEvaluaciones,
+    profesoresExtraacademica,
+  ]);
 
   // Quick add student state
   const [newEstNombres, setNewEstNombres] = useState('');
@@ -1306,7 +1418,50 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
   // Manejadores del apartado dedicado "Indicadores del grado"
   const activeBankGrado: GradoEscolar =
     isAdmin || isMultiGradeTeacher ? bankGrade : session.grado ?? '1er Grado';
-  const activeGradeIndicators = gradeIndicatorsBank[activeBankGrado] ?? [];
+  const activeExtraMateria: MateriaExtraacademica | null =
+    isAdmin && bankAreaMode !== 'general' ? bankAreaMode : null;
+  const activeGradeIndicators = activeExtraMateria
+    ? extraIndicadoresBanco[activeExtraMateria]?.[activeBankGrado] ?? []
+    : gradeIndicatorsBank[activeBankGrado] ?? [];
+
+  const unifiedGradeIndicators = useMemo(
+    () =>
+      buildUnifiedGradeIndicators(
+        activeBankGrado,
+        gradeIndicatorsBank[activeBankGrado] ?? [],
+        extraIndicadoresBanco,
+        indicadoresOrdenPorGrado[activeBankGrado]
+      ),
+    [
+      activeBankGrado,
+      gradeIndicatorsBank,
+      extraIndicadoresBanco,
+      indicadoresOrdenPorGrado,
+    ]
+  );
+
+  const extraTeachersByMateria = useMemo(() => {
+    const map = new Map<MateriaExtraacademica, string[]>();
+    for (const materia of MATERIAS_EXTRAACADEMICAS) {
+      map.set(
+        materia,
+        profesoresExtraacademica
+          .filter((p) => p.activa && p.materia === materia)
+          .map((p) => p.nombre)
+      );
+    }
+    return map;
+  }, [profesoresExtraacademica]);
+
+  const saveActiveBankIndicators = (
+    grado: GradoEscolar,
+    nextList: IndicadorBase[]
+  ) => {
+    if (activeExtraMateria && onSaveExtraIndicatorsBank) {
+      return onSaveExtraIndicatorsBank(activeExtraMateria, grado, nextList);
+    }
+    return onSaveGradeIndicatorsBank(grado, nextList);
+  };
 
   const activeBankStudents = useMemo(
     () =>
@@ -1322,19 +1477,27 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
   );
 
   useEffect(() => {
+    setAddIndSingleStudentId('');
     setAddIndSelectedStudentIds([]);
     setAddIndStudentSearch('');
     setBankScopeFilter('all');
     setExpandedAssignIndId(null);
     setAssignIndStudentSearch('');
-  }, [activeBankGrado]);
+    setEditingIndDrafts({});
+    setIndSaveFeedback({});
+    setAddIndFeedback(null);
+  }, [activeBankGrado, bankAreaMode]);
 
   useEffect(() => {
+    setDraggingEvalIndex(null);
+    setDragOverEvalIndex(null);
     if (!selectedStudent) {
       setQuickIndStudentIds([]);
       return;
     }
     setQuickIndStudentIds([selectedStudent.id]);
+    setQuickIndTab('create');
+    setQuickIndOptionsOpen(false);
     setQuickIndPickerExpanded(false);
     setQuickIndFeedback(null);
   }, [selectedStudent?.id]);
@@ -1435,6 +1598,19 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
   const handleAddBankIndicator = (e: React.FormEvent) => {
     e.preventDefault();
     if (!newIndDesc.trim() || effectiveAddTargetGrades.length === 0) return;
+
+    const resolvedSingleStudentId =
+      addIndSingleStudentId && activeBankStudentMap.has(addIndSingleStudentId)
+        ? addIndSingleStudentId
+        : activeBankStudents[0]?.id ?? '';
+
+    if (
+      isSingleGradeAddMode &&
+      addIndStudentScope === 'one' &&
+      !resolvedSingleStudentId
+    ) {
+      return;
+    }
     if (
       isSingleGradeAddMode &&
       addIndStudentScope === 'specific' &&
@@ -1446,15 +1622,20 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
     const cleanDesc = stripTextareaLineBreaks(newIndDesc).trim();
     const normNewDesc = normalizeIndicatorCompareText(cleanDesc);
     const scopedStudentIds =
-      isSingleGradeAddMode && addIndStudentScope === 'specific'
-        ? normalizeEstudianteIds(
-            addIndSelectedStudentIds.filter((id) => activeBankStudentMap.has(id))
-          )
-        : undefined;
+      isSingleGradeAddMode && addIndStudentScope === 'one'
+        ? [resolvedSingleStudentId]
+        : isSingleGradeAddMode && addIndStudentScope === 'specific'
+          ? normalizeEstudianteIds(
+              addIndSelectedStudentIds.filter((id) => activeBankStudentMap.has(id))
+            )
+          : undefined;
 
     const localDuplicates: Array<{ grado: GradoEscolar; existing: IndicadorBase }> = [];
     for (const g of effectiveAddTargetGrades) {
-      const existing = (gradeIndicatorsBank[g] ?? []).find(
+      const targetList = activeExtraMateria
+        ? extraIndicadoresBanco[activeExtraMateria]?.[g] ?? []
+        : gradeIndicatorsBank[g] ?? [];
+      const existing = targetList.find(
         (item) => normalizeIndicatorCompareText(item.descripcion) === normNewDesc
       );
       if (existing) {
@@ -1467,12 +1648,13 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
         descripcion: cleanDesc,
         matches: localDuplicates,
         requestedStudentIds: scopedStudentIds,
+        extraMateria: activeExtraMateria,
       });
       return;
     }
 
     const basePayload: Omit<IndicadorBase, 'id'> = {
-      area: newIndArea.trim() || 'General',
+      area: activeExtraMateria ?? (newIndArea.trim() || 'General'),
       descripcion: cleanDesc,
       vineta: newIndVineta,
       ...(scopedStudentIds !== undefined
@@ -1480,13 +1662,42 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
         : {}),
     };
 
-    if (onAddIndicatorToGrades) {
+    if (activeExtraMateria) {
+      if (onAddExtraIndicatorToGrades) {
+        const res = onAddExtraIndicatorToGrades(
+          activeExtraMateria,
+          effectiveAddTargetGrades,
+          basePayload
+        );
+        if (!res.ok && res.duplicates && res.duplicates.length > 0) {
+          setDuplicateIndicatorModal({
+            descripcion: cleanDesc,
+            matches: res.duplicates,
+            requestedStudentIds: scopedStudentIds,
+            extraMateria: activeExtraMateria,
+          });
+          return;
+        }
+      } else if (onSaveExtraIndicatorsBank) {
+        effectiveAddTargetGrades.forEach((g, idx) => {
+          const list = extraIndicadoresBanco[activeExtraMateria]?.[g] ?? [];
+          void onSaveExtraIndicatorsBank(activeExtraMateria, g, [
+            ...list,
+            {
+              id: `ind_extra_${Date.now()}_${idx}`,
+              ...basePayload,
+            },
+          ]);
+        });
+      }
+    } else if (onAddIndicatorToGrades) {
       const res = onAddIndicatorToGrades(effectiveAddTargetGrades, basePayload);
       if (!res.ok && res.duplicates && res.duplicates.length > 0) {
         setDuplicateIndicatorModal({
           descripcion: cleanDesc,
           matches: res.duplicates,
           requestedStudentIds: scopedStudentIds,
+          extraMateria: null,
         });
         return;
       }
@@ -1508,17 +1719,24 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
     }
 
     setNewIndDesc('');
+    const areaSuffix = activeExtraMateria ? ` en ${activeExtraMateria}` : '';
     if (scopedStudentIds !== undefined) {
-      setAddIndFeedback(
+      const targetStudent =
         scopedStudentIds.length === 1
-          ? `Indicador agregado en ${activeBankGrado} solo para 1 estudiante seleccionado.`
-          : `Indicador agregado en ${activeBankGrado} para ${scopedStudentIds.length} estudiantes seleccionados.`
+          ? activeBankStudentMap.get(scopedStudentIds[0])
+          : undefined;
+      setAddIndFeedback(
+        targetStudent
+          ? `Indicador${areaSuffix} agregado solo para ${targetStudent.nombres} ${targetStudent.apellidos}.`
+          : scopedStudentIds.length === 1
+            ? `Indicador${areaSuffix} agregado en ${activeBankGrado} solo para 1 estudiante.`
+            : `Indicador${areaSuffix} agregado en ${activeBankGrado} para ${scopedStudentIds.length} estudiantes seleccionados.`
       );
     } else {
       setAddIndFeedback(
         effectiveAddTargetGrades.length === 1
-          ? `Indicador agregado correctamente a todo ${effectiveAddTargetGrades[0]}.`
-          : `Indicador agregado correctamente a ${effectiveAddTargetGrades.length} grados: ${effectiveAddTargetGrades.join(', ')}.`
+          ? `Indicador${areaSuffix} agregado correctamente a todo ${effectiveAddTargetGrades[0]}.`
+          : `Indicador${areaSuffix} agregado correctamente a ${effectiveAddTargetGrades.length} grados: ${effectiveAddTargetGrades.join(', ')}.`
       );
     }
   };
@@ -1584,6 +1802,43 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
     setTimeout(() => setQuickIndFeedback(null), 3200);
   };
 
+  const handleQuickIncludeExistingIndicator = async (ind: IndicadorBase) => {
+    if (!selectedStudent) return;
+    const targetGrado = selectedStudent.grado;
+    const currentList = gradeIndicatorsBank[targetGrado] ?? [];
+    const nextList = currentList.map((entry) => {
+      if (entry.id !== ind.id) return entry;
+      if (!Array.isArray(entry.estudianteIds)) return entry;
+      const merged = Array.from(
+        new Set([...entry.estudianteIds, selectedStudent.id])
+      );
+      return { ...entry, estudianteIds: merged };
+    });
+    await Promise.resolve(onSaveGradeIndicatorsBank(targetGrado, nextList));
+    setQuickIndFeedback(
+      `Indicador incluido para ${selectedStudent.nombres} ${selectedStudent.apellidos}.`
+    );
+    setTimeout(() => setQuickIndFeedback(null), 2800);
+  };
+
+  const handleQuickRemoveIndicatorFromSelectedStudent = async (
+    indId: string
+  ) => {
+    if (!selectedStudent) return;
+    const targetGrado = selectedStudent.grado;
+    const currentList = gradeIndicatorsBank[targetGrado] ?? [];
+    const target = currentList.find((entry) => entry.id === indId);
+    if (!target || !Array.isArray(target.estudianteIds)) return;
+
+    const nextIds = target.estudianteIds.filter(
+      (id) => id !== selectedStudent.id
+    );
+    const nextList = currentList.map((entry) =>
+      entry.id === indId ? { ...entry, estudianteIds: nextIds } : entry
+    );
+    await Promise.resolve(onSaveGradeIndicatorsBank(targetGrado, nextList));
+  };
+
   const handleMergeRequestedStudentsIntoDuplicate = async () => {
     if (
       !duplicateIndicatorModal ||
@@ -1602,12 +1857,21 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
         ...duplicateIndicatorModal.requestedStudentIds,
       ])
     );
-    const currentList = gradeIndicatorsBank[match.grado] ?? [];
+    const modalMateria = duplicateIndicatorModal.extraMateria ?? null;
+    const currentList = modalMateria
+      ? extraIndicadoresBanco[modalMateria]?.[match.grado] ?? []
+      : gradeIndicatorsBank[match.grado] ?? [];
     const nextList = currentList.map((it) =>
       it.id === match.existing.id ? { ...it, estudianteIds: mergedIds } : it
     );
     setDuplicateIndicatorModal(null);
-    await Promise.resolve(onSaveGradeIndicatorsBank(match.grado, nextList));
+    if (modalMateria && onSaveExtraIndicatorsBank) {
+      await Promise.resolve(
+        onSaveExtraIndicatorsBank(modalMateria, match.grado, nextList)
+      );
+    } else {
+      await Promise.resolve(onSaveGradeIndicatorsBank(match.grado, nextList));
+    }
     setNewIndDesc('');
     setQuickIndDesc('');
     showBankHeaderToast('Asignación de alumnos actualizada');
@@ -1712,7 +1976,9 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
     }>
   ) => {
     const draft = editingIndDrafts[item.id];
-    const nextArea = (overridePatch?.area ?? draft?.area ?? item.area).trim() || 'General';
+    const nextArea = activeExtraMateria
+      ? activeExtraMateria
+      : (overridePatch?.area ?? draft?.area ?? item.area).trim() || 'General';
     const nextDesc = stripTextareaLineBreaks(
       overridePatch?.descripcion ?? draft?.descripcion ?? item.descripcion
     ).trim();
@@ -1746,6 +2012,7 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
       setDuplicateIndicatorModal({
         descripcion: nextDesc,
         matches: [{ grado: activeBankGrado, existing: duplicateOther }],
+        extraMateria: activeExtraMateria,
       });
       return;
     }
@@ -1767,7 +2034,7 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
     setSavingIndId(item.id);
     try {
       const res = await Promise.resolve(
-        onSaveGradeIndicatorsBank(activeBankGrado, next)
+        saveActiveBankIndicators(activeBankGrado, next)
       );
       if (res && !res.ok) {
         showIndCardFeedback(item.id, {
@@ -1799,7 +2066,7 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
       vineta,
     }));
     const res = await Promise.resolve(
-      onSaveGradeIndicatorsBank(activeBankGrado, next)
+      saveActiveBankIndicators(activeBankGrado, next)
     );
     if (!res || res.ok) {
       showBankHeaderToast('Viñeta aplicada y guardada');
@@ -1813,7 +2080,7 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
     }
     const next = activeGradeIndicators.filter((item) => item.id !== indId);
     const res = await Promise.resolve(
-      onSaveGradeIndicatorsBank(activeBankGrado, next)
+      saveActiveBankIndicators(activeBankGrado, next)
     );
     if (!res || res.ok) {
       showBankHeaderToast('Indicador eliminado y guardado');
@@ -1849,6 +2116,13 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
 
   const pendingIndicatorEvaluatedCount = useMemo(() => {
     if (!indicatorPendingDelete) return 0;
+    if (activeExtraMateria) {
+      return activeBankStudents.reduce((acc, st) => {
+        return extraEvaluaciones[st.id]?.[indicatorPendingDelete.id]
+          ? acc + 1
+          : acc;
+      }, 0);
+    }
     return boletas.reduce((acc, bol) => {
       if (bol.grado !== activeBankGrado) return acc;
       const match = bol.indicadores.find(
@@ -1856,33 +2130,80 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
       );
       return match ? acc + 1 : acc;
     }, 0);
-  }, [boletas, activeBankGrado, indicatorPendingDelete]);
+  }, [
+    boletas,
+    activeBankGrado,
+    indicatorPendingDelete,
+    activeExtraMateria,
+    activeBankStudents,
+    extraEvaluaciones,
+  ]);
 
-  const totalGradeBankIndicatorsCount = useMemo(
-    () =>
-      Object.values(gradeIndicatorsBank).reduce(
-        (sum, list) => sum + (list?.length ?? 0),
-        0
-      ),
-    [gradeIndicatorsBank]
-  );
+  const totalGradeBankIndicatorsCount = useMemo(() => {
+    if (activeExtraMateria) {
+      return Object.values(
+        extraIndicadoresBanco[activeExtraMateria] ?? {}
+      ).reduce((sum, list) => sum + (list?.length ?? 0), 0);
+    }
+    return Object.values(gradeIndicatorsBank).reduce(
+      (sum, list) => sum + (list?.length ?? 0),
+      0
+    );
+  }, [gradeIndicatorsBank, activeExtraMateria, extraIndicadoresBanco]);
 
   const reorderBankIndicators = async (fromIdx: number, toIdx: number) => {
+    if (activeExtraMateria) {
+      if (
+        fromIdx < 0 ||
+        toIdx < 0 ||
+        fromIdx >= activeGradeIndicators.length ||
+        toIdx >= activeGradeIndicators.length ||
+        fromIdx === toIdx
+      ) {
+        return;
+      }
+      const next = [...activeGradeIndicators];
+      const [moved] = next.splice(fromIdx, 1);
+      next.splice(toIdx, 0, moved);
+      const res = await Promise.resolve(
+        saveActiveBankIndicators(activeBankGrado, next)
+      );
+      if (!res || res.ok) {
+        showBankHeaderToast('Orden actualizado y guardado');
+      }
+      return;
+    }
+
     if (
       fromIdx < 0 ||
       toIdx < 0 ||
-      fromIdx >= activeGradeIndicators.length ||
-      toIdx >= activeGradeIndicators.length ||
+      fromIdx >= unifiedGradeIndicators.length ||
+      toIdx >= unifiedGradeIndicators.length ||
       fromIdx === toIdx
     ) {
       return;
     }
-    const next = [...activeGradeIndicators];
-    const [moved] = next.splice(fromIdx, 1);
-    next.splice(toIdx, 0, moved);
-    const res = await Promise.resolve(
-      onSaveGradeIndicatorsBank(activeBankGrado, next)
-    );
+
+    const reorderedUnified = [...unifiedGradeIndicators];
+    const [moved] = reorderedUnified.splice(fromIdx, 1);
+    reorderedUnified.splice(toIdx, 0, moved);
+
+    const nextOrderedIds = reorderedUnified.map((entry) => entry.indicator.id);
+    const nextGradeBank = reorderedUnified
+      .filter((entry) => entry.kind === 'grade')
+      .map((entry) => entry.indicator);
+
+    const res = onSaveGradeIndicatorsOrder
+      ? await Promise.resolve(
+          onSaveGradeIndicatorsOrder(
+            activeBankGrado,
+            nextOrderedIds,
+            nextGradeBank
+          )
+        )
+      : await Promise.resolve(
+          onSaveGradeIndicatorsBank(activeBankGrado, nextGradeBank)
+        );
     if (!res || res.ok) {
       showBankHeaderToast('Orden actualizado y guardado');
     }
@@ -1936,12 +2257,12 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
   };
 
   const handleDownloadStudentPdf = () => {
-    if (!selectedStudent || !selectedBoleta) return;
+    if (!selectedStudent || !selectedBoletaForDocument) return;
     const savedName = downloadBoletaPdf(
       activeTemplate,
       plantel,
       selectedStudent,
-      selectedBoleta
+      selectedBoletaForDocument
     );
     setShareFeedback(`PDF descargado: ${savedName}`);
     setTimeout(() => setShareFeedback(null), 2600);
@@ -1968,11 +2289,28 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
     for (const est of scopedStudentsList) {
       const bol = boletaByStudentId.get(est.id);
       if (bol) {
-        list.push({ estudiante: est, boleta: bol });
+        list.push({
+          estudiante: est,
+          boleta: buildBoletaWithExtraacademica(
+            bol,
+            extraIndicadoresBanco,
+            extraEvaluaciones,
+            indicadoresOrdenPorGrado,
+            indicadoresOrdenPorEstudiante
+          ),
+        });
       }
     }
     return list;
-  }, [batchDownloadScope, roleAccessibleStudents, boletaByStudentId]);
+  }, [
+    batchDownloadScope,
+    roleAccessibleStudents,
+    boletaByStudentId,
+    extraIndicadoresBanco,
+    extraEvaluaciones,
+    indicadoresOrdenPorGrado,
+    indicadoresOrdenPorEstudiante,
+  ]);
 
   const handleExecuteBatchDownload = async () => {
     if (batchTargetEntries.length === 0 || batchDownloadBusy) return;
@@ -2024,13 +2362,13 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
   };
 
   const handleShareStudentBoleta = async () => {
-    if (!selectedStudent || !selectedBoleta) return;
+    if (!selectedStudent || !selectedBoletaForDocument) return;
     const fileName = buildBoletaPdfFilename(selectedStudent);
     const pdfBlob = getBoletaPdfBlob(
       activeTemplate,
       plantel,
       selectedStudent,
-      selectedBoleta
+      selectedBoletaForDocument
     );
     const pdfFile = new File([pdfBlob], fileName, { type: 'application/pdf' });
 
@@ -2042,7 +2380,7 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
       try {
         await nav.share({
           title: `Boleta - ${selectedStudent.nombres} ${selectedStudent.apellidos}`,
-          text: `${selectedBoleta.titulo} (${selectedStudent.grado})`,
+          text: `${selectedBoletaForDocument.titulo} (${selectedStudent.grado})`,
           files: [pdfFile],
         });
         setShareFeedback('Documento compartido.');
@@ -2054,20 +2392,25 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
     }
 
     // Fallback: download PDF and copy text summary to clipboard for easy sharing
-    downloadBoletaPdf(activeTemplate, plantel, selectedStudent, selectedBoleta);
+    downloadBoletaPdf(
+      activeTemplate,
+      plantel,
+      selectedStudent,
+      selectedBoletaForDocument
+    );
     const resumen = [
       `${plantel.nombrePlantel}`,
-      `${selectedBoleta.titulo}`,
+      `${selectedBoletaForDocument.titulo}`,
       `Estudiante: ${selectedStudent.nombres} ${selectedStudent.apellidos} (${selectedStudent.grado})`,
       `Representante: ${selectedStudent.representante}`,
-      `Docente: ${selectedBoleta.docenteNombre}`,
+      `Docente: ${selectedBoletaForDocument.docenteNombre}`,
       `Directora: ${plantel.nombreDirectora}`,
-      `Proyecto: ${selectedBoleta.proyectoAprendizaje}`,
+      `Proyecto: ${selectedBoletaForDocument.proyectoAprendizaje}`,
       'Indicadores:',
-      ...selectedBoleta.indicadores.map(
-        (i, idx) => `${idx + 1}. [${i.area}] ${i.descripcion} -> ${i.nivel}`
+      ...selectedBoletaForDocument.indicadores.map(
+        (i, idx) => `${idx + 1}. [${i.area}] ${i.descripcion} -> ${i.nivel || 'Pendiente'}`
       ),
-      `Recomendaciones: ${selectedBoleta.recomendaciones}`,
+      `Recomendaciones: ${selectedBoletaForDocument.recomendaciones}`,
     ].join('\n');
 
     try {
@@ -2345,234 +2688,173 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
           </datalist>
 
           <div className="max-w-4xl mx-auto space-y-5">
-            <div className="bg-white border border-slate-200 rounded-xl p-4 sm:p-5 flex flex-wrap items-center justify-between gap-3">
-              <div>
-                <h1 className="text-sm sm:text-base font-bold text-slate-900">
-                  Banco de indicadores · {activeBankGrado}
-                </h1>
-                <p className="text-xs text-slate-500 mt-0.5">
-                  Agrega y ordena aquí los indicadores del grado. Aparecerán automáticamente en todas las boletas de {activeBankGrado} para que solo marques el literal por alumno.
-                </p>
+            <div className="bg-white border border-slate-200 rounded-xl p-4 sm:p-5 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h1 className="text-sm sm:text-base font-bold text-slate-900">
+                    Banco de indicadores · {activeBankGrado}
+                    {activeExtraMateria ? ` · ${activeExtraMateria}` : ''}
+                  </h1>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    {activeExtraMateria
+                      ? `Indicadores extraacadémicos de ${activeExtraMateria} en ${activeBankGrado}. Solo el profesor de ${activeExtraMateria} y el administrador pueden editarlos o evaluarlos; las maestras los verán en modo solo lectura y se integran en la boleta.`
+                      : `Agrega y ordena aquí los indicadores del grado. Aparecerán automáticamente en todas las boletas de ${activeBankGrado} para que solo marques el literal por alumno.`}
+                  </p>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  {(isAdmin || isMultiGradeTeacher) && (
+                    <div className="flex flex-wrap items-center gap-0.5 p-0.5 bg-slate-100 rounded-lg">
+                      {availableGradosForUser.map((g) => (
+                        <button
+                          key={g}
+                          type="button"
+                          onClick={() => {
+                            handleSelectBankGrade(g, false);
+                            if (addIndTargetMode === 'single') {
+                              setAddIndTargetGrades([g]);
+                            }
+                            if (addIndFeedback) setAddIndFeedback(null);
+                          }}
+                          className={`px-2.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+                            bankGrade === g
+                              ? 'bg-white text-slate-900 shadow-xs'
+                              : 'text-slate-600 hover:text-slate-900'
+                          }`}
+                        >
+                          {g}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={() => setActiveSection('boletas')}
+                    className="px-3 py-1.5 text-xs font-semibold text-blue-800 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-md whitespace-nowrap cursor-pointer"
+                  >
+                    Ir a evaluar boletas
+                  </button>
+                </div>
               </div>
 
-              <div className="flex flex-wrap items-center gap-2">
-                {(isAdmin || isMultiGradeTeacher) && (
-                  <div className="flex flex-wrap items-center gap-0.5 p-0.5 bg-slate-100 rounded-lg">
-                    {availableGradosForUser.map((g) => (
+              {isAdmin && (
+                <div className="pt-2.5 border-t border-slate-100 flex flex-wrap items-center gap-1.5">
+                  <span className="text-[11px] font-semibold text-slate-600 mr-1">
+                    Área del banco:
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setBankAreaMode('general')}
+                    className={`px-2.5 py-1 text-xs font-semibold rounded-md border transition-colors cursor-pointer ${
+                      bankAreaMode === 'general'
+                        ? 'bg-blue-700 text-white border-blue-700'
+                        : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                    }`}
+                  >
+                    Indicadores del grado ({(gradeIndicatorsBank[activeBankGrado] ?? []).length})
+                  </button>
+                  {MATERIAS_EXTRAACADEMICAS.map((mat) => {
+                    const count = (
+                      extraIndicadoresBanco[mat]?.[activeBankGrado] ?? []
+                    ).length;
+                    const active = bankAreaMode === mat;
+                    return (
                       <button
-                        key={g}
+                        key={mat}
                         type="button"
-                        onClick={() => {
-                          handleSelectBankGrade(g, false);
-                          if (addIndTargetMode === 'single') {
-                            setAddIndTargetGrades([g]);
-                          }
-                          if (addIndFeedback) setAddIndFeedback(null);
-                        }}
-                        className={`px-2.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
-                          bankGrade === g
-                            ? 'bg-white text-slate-900 shadow-xs'
-                            : 'text-slate-600 hover:text-slate-900'
+                        onClick={() => setBankAreaMode(mat)}
+                        className={`px-2.5 py-1 text-xs font-semibold rounded-md border transition-colors cursor-pointer ${
+                          active
+                            ? 'bg-indigo-700 text-white border-indigo-700'
+                            : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
                         }`}
                       >
-                        {g}
+                        {mat} ({count})
                       </button>
-                    ))}
-                  </div>
-                )}
-
-                <button
-                  type="button"
-                  onClick={() => setActiveSection('boletas')}
-                  className="px-3 py-1.5 text-xs font-semibold text-blue-800 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-md whitespace-nowrap cursor-pointer"
-                >
-                  Ir a evaluar boletas
-                </button>
-              </div>
+                    );
+                  })}
+                </div>
+              )}
             </div>
 
             {/* Formulario dedicado para añadir indicadores */}
-            <form
-              onSubmit={handleAddBankIndicator}
-              className="bg-white border border-blue-200 rounded-xl p-4 sm:p-5 space-y-3"
-            >
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <h2 className="text-xs font-bold text-blue-950">
-                  {effectiveAddTargetGrades.length > 1
-                    ? `Añadir nuevo indicador a ${effectiveAddTargetGrades.length} grados`
-                    : `Añadir nuevo indicador a ${effectiveAddTargetGrades[0] ?? activeBankGrado}`}
-                </h2>
-                <span className="text-[11px] text-slate-500 tabular-nums">
-                  {activeGradeIndicators.length} en {activeBankGrado} ·{' '}
-                  {totalGradeBankIndicatorsCount} en total
-                </span>
-              </div>
+            {(() => {
+              const resolvedSingleStudentId =
+                addIndSingleStudentId && activeBankStudentMap.has(addIndSingleStudentId)
+                  ? addIndSingleStudentId
+                  : activeBankStudents[0]?.id ?? '';
+              const selectedSingleStudent = resolvedSingleStudentId
+                ? activeBankStudentMap.get(resolvedSingleStudentId)
+                : undefined;
 
-              {(isAdmin || isMultiGradeTeacher) && (
-                <div className="bg-slate-50 border border-slate-200 rounded-lg p-3 space-y-2.5">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <label className="flex flex-wrap items-center gap-2 text-xs font-semibold text-slate-800">
-                      <span>¿Para qué grado lo vas a añadir?</span>
-                      <select
-                        aria-label="Elegir grado para añadir el indicador"
-                        value={addIndTargetMode === 'multi' ? '__MULTI__' : activeBankGrado}
-                        onChange={(e) => {
-                          const val = e.target.value;
-                          if (addIndFeedback) setAddIndFeedback(null);
-                          if (val === '__MULTI__') {
-                            setAddIndTargetMode('multi');
-                            setAddIndStudentScope('all');
-                            setAddIndTargetGrades((prev) =>
-                              prev.length > 0 ? prev : [activeBankGrado]
-                            );
-                          } else {
-                            const g = val as GradoEscolar;
-                            setAddIndTargetMode('single');
-                            handleSelectBankGrade(g, false);
-                            setAddIndTargetGrades([g]);
-                          }
-                        }}
-                        className="px-2.5 py-1.5 text-xs font-semibold bg-white border border-slate-300 rounded-md text-slate-900 focus:outline-none focus:border-blue-600 cursor-pointer"
-                      >
-                        {availableGradosForUser.map((g) => (
-                          <option key={g} value={g}>
-                            {g} ({(gradeIndicatorsBank[g] ?? []).length})
-                          </option>
-                        ))}
-                        <option value="__MULTI__">
-                          Elegir varios grados a la vez...
-                        </option>
-                      </select>
-                    </label>
-
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (addIndFeedback) setAddIndFeedback(null);
-                        if (addIndTargetMode === 'single') {
-                          setAddIndTargetMode('multi');
-                          setAddIndStudentScope('all');
-                          setAddIndTargetGrades([activeBankGrado]);
-                        } else {
-                          setAddIndTargetMode('single');
-                          setAddIndTargetGrades([activeBankGrado]);
-                        }
-                      }}
-                      className={`px-2.5 py-1 text-[11px] font-semibold rounded-md border transition-colors cursor-pointer ${
-                        addIndTargetMode === 'multi'
-                          ? 'bg-blue-700 text-white border-blue-700'
-                          : 'bg-white text-blue-800 border-blue-200 hover:bg-blue-50'
-                      }`}
-                    >
-                      {addIndTargetMode === 'multi'
-                        ? 'Volver a 1 solo grado'
-                        : 'Añadir a varios grados'}
-                    </button>
+              return (
+                <form
+                  onSubmit={handleAddBankIndicator}
+                  className="bg-white border border-blue-200 rounded-xl p-4 sm:p-5 space-y-3.5"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-slate-100">
+                    <div>
+                      <h2 className="text-xs font-bold text-blue-950">
+                        {activeExtraMateria
+                          ? `Añadir indicador de ${activeExtraMateria} en ${activeBankGrado}`
+                          : `Añadir indicador en ${activeBankGrado}`}
+                      </h2>
+                      <p className="text-[11px] text-slate-500">
+                        Elige si es para todo el grado, para un alumno específico o varios.
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      {(isAdmin || isMultiGradeTeacher) &&
+                        addIndTargetMode === 'single' && (
+                          <select
+                            aria-label="Grado del nuevo indicador"
+                            value={activeBankGrado}
+                            onChange={(e) => {
+                              const g = e.target.value as GradoEscolar;
+                              if (addIndFeedback) setAddIndFeedback(null);
+                              handleSelectBankGrade(g, false);
+                              setAddIndTargetGrades([g]);
+                            }}
+                            className="px-2.5 py-1 text-xs font-semibold bg-slate-50 border border-slate-200 rounded-md text-slate-800 focus:outline-none focus:border-blue-600 cursor-pointer"
+                          >
+                            {availableGradosForUser.map((g) => {
+                              const gCount = activeExtraMateria
+                                ? (extraIndicadoresBanco[activeExtraMateria]?.[g] ?? []).length
+                                : (gradeIndicatorsBank[g] ?? []).length;
+                              return (
+                                <option key={g} value={g}>
+                                  {g} ({gCount})
+                                </option>
+                              );
+                            })}
+                          </select>
+                        )}
+                      <span className="text-[11px] text-slate-500 tabular-nums">
+                        {activeGradeIndicators.length} en {activeBankGrado} ·{' '}
+                        {totalGradeBankIndicatorsCount} total
+                      </span>
+                    </div>
                   </div>
 
-                  {addIndTargetMode === 'multi' && (
-                    <div className="space-y-2 pt-1 border-t border-slate-200">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <span className="text-[11px] text-slate-600 font-medium">
-                          Marca los grados que recibirán este indicador ({addIndTargetGrades.length} seleccionados):
-                        </span>
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          {isAdmin && (
-                            <>
-                              <button
-                                type="button"
-                                onClick={() => setAddIndTargetGrades([...INICIAL_NIVELES])}
-                                className="px-2 py-0.5 text-[11px] font-medium bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 rounded cursor-pointer"
-                              >
-                                Solo Inicial
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  setAddIndTargetGrades(
-                                    availableGradosForUser.filter((g) => !isInicialNivel(g))
-                                  )
-                                }
-                                className="px-2 py-0.5 text-[11px] font-medium bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 rounded cursor-pointer"
-                              >
-                                Solo Primaria
-                              </button>
-                            </>
-                          )}
-                          <button
-                            type="button"
-                            onClick={() => setAddIndTargetGrades([...availableGradosForUser])}
-                            className="px-2 py-0.5 text-[11px] font-medium bg-white hover:bg-slate-100 text-blue-800 border border-blue-200 rounded cursor-pointer"
-                          >
-                            Todos
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setAddIndTargetGrades([])}
-                            className="px-2 py-0.5 text-[11px] font-medium bg-white hover:bg-slate-100 text-slate-500 border border-slate-200 rounded cursor-pointer"
-                          >
-                            Limpiar
-                          </button>
-                        </div>
-                      </div>
-
-                      <div className="flex flex-wrap gap-1.5">
-                        {availableGradosForUser.map((g) => {
-                          const checked = addIndTargetGrades.includes(g);
-                          return (
-                            <button
-                              key={g}
-                              type="button"
-                              aria-pressed={checked}
-                              onClick={() => toggleAddIndTargetGrade(g)}
-                              className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded-md border transition-colors cursor-pointer ${
-                                checked
-                                  ? 'bg-blue-700 text-white border-blue-700 shadow-2xs'
-                                  : 'bg-white text-slate-700 border-slate-200 hover:border-blue-300'
-                              }`}
-                            >
-                              <span
-                                className={`w-3.5 h-3.5 rounded-xs border flex items-center justify-center ${
-                                  checked
-                                    ? 'bg-white text-blue-700 border-white'
-                                    : 'border-slate-300 bg-white'
-                                }`}
-                              >
-                                {checked && <Check className="w-2.5 h-2.5 stroke-[3]" />}
-                              </span>
-                              <span>{g}</span>
-                            </button>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  )}
-                </div>
-              )}
-
-              {/* Alcance por estudiante (cuando se agrega a un solo grado) */}
-              {isSingleGradeAddMode &&
-                effectiveAddTargetGrades[0] === activeBankGrado && (
-                  <div className="bg-slate-50 border border-slate-200 rounded-lg p-3 space-y-2.5">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div>
-                        <span className="block text-xs font-semibold text-slate-800">
-                          ¿Para quiénes es este indicador?
-                        </span>
-                        <span className="block text-[11px] text-slate-500">
-                          Asigna el indicador a todo el grado o únicamente a los alumnos seleccionados.
-                        </span>
-                      </div>
-                      <div className="inline-flex rounded-lg border border-slate-200 bg-white p-0.5">
+                  {/* Selector único y directo: Todo el grado | Un alumno | Varios alumnos | Varios grados */}
+                  <div className="space-y-2.5">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-xs font-semibold text-slate-700">
+                        ¿Para quién es?
+                      </span>
+                      <div className="inline-flex flex-wrap rounded-lg border border-slate-200 bg-slate-100/80 p-0.5 gap-0.5">
                         <button
                           type="button"
                           onClick={() => {
+                            setAddIndTargetMode('single');
+                            setAddIndTargetGrades([activeBankGrado]);
                             setAddIndStudentScope('all');
                             if (addIndFeedback) setAddIndFeedback(null);
                           }}
-                          className={`px-2.5 py-1 text-[11px] font-semibold rounded-md transition-colors cursor-pointer ${
-                            addIndStudentScope === 'all'
-                              ? 'bg-blue-700 text-white'
+                          className={`px-2.5 py-1 text-xs font-semibold rounded-md transition-colors cursor-pointer ${
+                            addIndTargetMode === 'single' && addIndStudentScope === 'all'
+                              ? 'bg-white text-blue-800 shadow-2xs'
                               : 'text-slate-600 hover:text-slate-900'
                           }`}
                         >
@@ -2581,330 +2863,530 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
                         <button
                           type="button"
                           onClick={() => {
-                            setAddIndStudentScope('specific');
+                            setAddIndTargetMode('single');
+                            setAddIndTargetGrades([activeBankGrado]);
+                            setAddIndStudentScope('one');
+                            if (
+                              !addIndSingleStudentId ||
+                              !activeBankStudentMap.has(addIndSingleStudentId)
+                            ) {
+                              const fromFilter =
+                                bankScopeFilter !== 'all' &&
+                                bankScopeFilter !== 'general' &&
+                                bankScopeFilter !== 'specific' &&
+                                activeBankStudentMap.has(bankScopeFilter)
+                                  ? bankScopeFilter
+                                  : activeBankStudents[0]?.id ?? '';
+                              setAddIndSingleStudentId(fromFilter);
+                            }
                             if (addIndFeedback) setAddIndFeedback(null);
                           }}
-                          className={`px-2.5 py-1 text-[11px] font-semibold rounded-md transition-colors cursor-pointer ${
-                            addIndStudentScope === 'specific'
-                              ? 'bg-blue-700 text-white'
+                          className={`px-2.5 py-1 text-xs font-semibold rounded-md transition-colors cursor-pointer ${
+                            addIndTargetMode === 'single' && addIndStudentScope === 'one'
+                              ? 'bg-white text-indigo-800 shadow-2xs'
                               : 'text-slate-600 hover:text-slate-900'
                           }`}
                         >
-                          Alumno(s) específico(s)
+                          Un alumno
                         </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setAddIndTargetMode('single');
+                            setAddIndTargetGrades([activeBankGrado]);
+                            setAddIndStudentScope('specific');
+                            if (addIndFeedback) setAddIndFeedback(null);
+                          }}
+                          className={`px-2.5 py-1 text-xs font-semibold rounded-md transition-colors cursor-pointer ${
+                            addIndTargetMode === 'single' &&
+                            addIndStudentScope === 'specific'
+                              ? 'bg-white text-indigo-800 shadow-2xs'
+                              : 'text-slate-600 hover:text-slate-900'
+                          }`}
+                        >
+                          Varios alumnos
+                        </button>
+                        {(isAdmin || isMultiGradeTeacher) && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setAddIndTargetMode('multi');
+                              setAddIndStudentScope('all');
+                              setAddIndTargetGrades((prev) =>
+                                prev.length > 0 ? prev : [activeBankGrado]
+                              );
+                              if (addIndFeedback) setAddIndFeedback(null);
+                            }}
+                            className={`px-2.5 py-1 text-xs font-semibold rounded-md transition-colors cursor-pointer ${
+                              addIndTargetMode === 'multi'
+                                ? 'bg-white text-blue-800 shadow-2xs'
+                                : 'text-slate-600 hover:text-slate-900'
+                            }`}
+                          >
+                            Varios grados
+                          </button>
+                        )}
                       </div>
                     </div>
 
-                    {addIndStudentScope === 'specific' && (
-                      <div className="pt-2 border-t border-slate-200 space-y-2">
+                    {/* Selector directo de 1 alumno (sin checkboxes ni pasos extra) */}
+                    {addIndTargetMode === 'single' && addIndStudentScope === 'one' && (
+                      <div className="flex flex-wrap items-center gap-2 pt-1">
                         {activeBankStudents.length === 0 ? (
-                          <p className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded-md px-2.5 py-2">
-                            Aún no hay estudiantes registrados en {activeBankGrado}. Registra primero al estudiante o usa la opción «Todo el grado».
+                          <p className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded-md px-2.5 py-2 w-full">
+                            Aún no hay estudiantes registrados en {activeBankGrado}. Registra primero al estudiante o usa «Todo el grado».
                           </p>
                         ) : (
-                          <>
-                            <div className="flex flex-wrap items-center justify-between gap-2">
-                              <div className="relative flex-1 min-w-[180px]">
-                                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-                                <input
-                                  type="text"
-                                  value={addIndStudentSearch}
-                                  onChange={(e) => setAddIndStudentSearch(e.target.value)}
-                                  placeholder="Buscar estudiante por nombre o cédula..."
-                                  className="w-full pl-8 pr-2.5 py-1.5 text-xs bg-white border border-slate-200 rounded-md focus:outline-none focus:border-blue-600"
-                                />
-                              </div>
-                              <div className="flex items-center gap-1.5">
-                                <span className="text-[11px] font-semibold text-blue-900 tabular-nums">
-                                  {addIndSelectedStudentIds.length} seleccionado(s)
-                                </span>
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    setAddIndSelectedStudentIds(
-                                      activeBankStudents.map((s) => s.id)
-                                    )
-                                  }
-                                  className="px-2 py-1 text-[11px] font-medium bg-white hover:bg-slate-100 text-blue-800 border border-blue-200 rounded cursor-pointer"
-                                >
-                                  Seleccionar todos
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => setAddIndSelectedStudentIds([])}
-                                  className="px-2 py-1 text-[11px] font-medium bg-white hover:bg-slate-100 text-slate-600 border border-slate-200 rounded cursor-pointer"
-                                >
-                                  Limpiar
-                                </button>
-                              </div>
-                            </div>
-
-                            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-1.5 max-h-48 overflow-y-auto pr-1">
-                              {activeBankStudents
-                                .filter((st) => {
-                                  const q = addIndStudentSearch.trim().toLowerCase();
-                                  if (!q) return true;
-                                  const full = `${st.nombres} ${st.apellidos} ${st.cedulaEscolar}`.toLowerCase();
-                                  return full.includes(q);
-                                })
-                                .map((st) => {
-                                  const checked = addIndSelectedStudentIds.includes(st.id);
-                                  return (
-                                    <label
-                                      key={st.id}
-                                      className={`flex items-center gap-2 px-2.5 py-1.5 text-xs rounded-md border cursor-pointer transition-colors ${
-                                        checked
-                                          ? 'bg-blue-50 border-blue-500 text-blue-950 font-medium'
-                                          : 'bg-white border-slate-200 text-slate-700 hover:border-slate-300'
-                                      }`}
-                                    >
-                                      <input
-                                        type="checkbox"
-                                        checked={checked}
-                                        onChange={() => {
-                                          setAddIndSelectedStudentIds((prev) =>
-                                            prev.includes(st.id)
-                                              ? prev.filter((id) => id !== st.id)
-                                              : [...prev, st.id]
-                                          );
-                                          if (addIndFeedback) setAddIndFeedback(null);
-                                        }}
-                                        className="w-3.5 h-3.5 rounded border-slate-300 text-blue-700 focus:ring-blue-500 shrink-0 cursor-pointer"
-                                      />
-                                      <span className="truncate">
-                                        {st.nombres} {st.apellidos}
-                                      </span>
-                                    </label>
-                                  );
-                                })}
-                            </div>
-                          </>
+                          <label className="flex flex-wrap items-center gap-2 w-full sm:w-auto flex-1">
+                            <span className="text-xs font-semibold text-indigo-950 whitespace-nowrap">
+                              Alumno:
+                            </span>
+                            <select
+                              aria-label="Seleccionar alumno específico"
+                              value={resolvedSingleStudentId}
+                              onChange={(e) => {
+                                setAddIndSingleStudentId(e.target.value);
+                                if (addIndFeedback) setAddIndFeedback(null);
+                              }}
+                              className="flex-1 min-w-[220px] max-w-md px-3 py-1.5 text-xs font-semibold bg-indigo-50/60 border border-indigo-300 rounded-md text-indigo-950 focus:outline-none focus:border-indigo-600 cursor-pointer"
+                            >
+                              {activeBankStudents.map((st) => (
+                                <option key={st.id} value={st.id}>
+                                  {st.nombres} {st.apellidos}
+                                  {st.cedulaEscolar ? ` · ${st.cedulaEscolar}` : ''}
+                                </option>
+                              ))}
+                            </select>
+                            <span className="text-[11px] text-slate-500">
+                              Puedes agregar varios seguidos para este mismo alumno.
+                            </span>
+                          </label>
                         )}
                       </div>
                     )}
-                  </div>
-                )}
 
-              <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
-                <label className="sm:col-span-4 space-y-1">
-                  <span className="block text-[11px] font-semibold text-slate-700">
-                    Campo: Área de aprendizaje
-                  </span>
-                  <input
-                    type="text"
-                    list="areas-indicadores-list"
-                    value={newIndArea}
-                    onChange={(e) => setNewIndArea(e.target.value)}
-                    placeholder="Ej. Lenguaje"
-                    className="w-full px-2.5 py-2 text-xs font-medium bg-white border border-slate-200 rounded-md focus:outline-none focus:border-blue-600"
-                  />
-                </label>
+                    {/* Selector de varios alumnos (solo si elige "Varios alumnos") */}
+                    {addIndTargetMode === 'single' &&
+                      addIndStudentScope === 'specific' && (
+                        <div className="pt-2 border-t border-slate-100 space-y-2">
+                          {activeBankStudents.length === 0 ? (
+                            <p className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded-md px-2.5 py-2">
+                              Aún no hay estudiantes registrados en {activeBankGrado}.
+                            </p>
+                          ) : (
+                            <>
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <div className="relative flex-1 min-w-[180px]">
+                                  <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                                  <input
+                                    type="text"
+                                    value={addIndStudentSearch}
+                                    onChange={(e) => setAddIndStudentSearch(e.target.value)}
+                                    placeholder="Buscar estudiante por nombre o cédula..."
+                                    className="w-full pl-8 pr-2.5 py-1.5 text-xs bg-white border border-slate-200 rounded-md focus:outline-none focus:border-blue-600"
+                                  />
+                                </div>
+                                <div className="flex items-center gap-1.5">
+                                  <span className="text-[11px] font-semibold text-blue-900 tabular-nums">
+                                    {addIndSelectedStudentIds.length} seleccionado(s)
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setAddIndSelectedStudentIds(
+                                        activeBankStudents.map((s) => s.id)
+                                      )
+                                    }
+                                    className="px-2 py-1 text-[11px] font-medium bg-white hover:bg-slate-100 text-blue-800 border border-blue-200 rounded cursor-pointer"
+                                  >
+                                    Todos
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setAddIndSelectedStudentIds([])}
+                                    className="px-2 py-1 text-[11px] font-medium bg-white hover:bg-slate-100 text-slate-600 border border-slate-200 rounded cursor-pointer"
+                                  >
+                                    Limpiar
+                                  </button>
+                                </div>
+                              </div>
 
-                <label className="sm:col-span-8 space-y-1">
-                  <span className="block text-[11px] font-semibold text-slate-700">
-                    Campo: Descripción del indicador
-                  </span>
-                  <AutoGrowTextarea
-                    disallowLineBreaks
-                    value={newIndDesc}
-                    onValueChange={(val) => {
-                      setNewIndDesc(val);
-                      if (addIndFeedback) setAddIndFeedback(null);
-                    }}
-                    placeholder={
-                      effectiveAddTargetGrades.length > 1
-                        ? `Escribe el indicador para añadir a ${effectiveAddTargetGrades.length} grados...`
-                        : `Escribe el indicador que deseas agregar a ${effectiveAddTargetGrades[0] ?? activeBankGrado}...`
-                    }
-                    className="w-full px-2.5 py-2 text-xs bg-white border border-slate-200 rounded-md focus:outline-none focus:border-blue-600"
-                  />
-                </label>
-              </div>
+                              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-1.5 max-h-44 overflow-y-auto pr-1">
+                                {activeBankStudents
+                                  .filter((st) => {
+                                    const q = addIndStudentSearch.trim().toLowerCase();
+                                    if (!q) return true;
+                                    const full = `${st.nombres} ${st.apellidos} ${st.cedulaEscolar}`.toLowerCase();
+                                    return full.includes(q);
+                                  })
+                                  .map((st) => {
+                                    const checked = addIndSelectedStudentIds.includes(st.id);
+                                    return (
+                                      <label
+                                        key={st.id}
+                                        className={`flex items-center gap-2 px-2.5 py-1.5 text-xs rounded-md border cursor-pointer transition-colors ${
+                                          checked
+                                            ? 'bg-indigo-50 border-indigo-500 text-indigo-950 font-medium'
+                                            : 'bg-white border-slate-200 text-slate-700 hover:border-slate-300'
+                                        }`}
+                                      >
+                                        <input
+                                          type="checkbox"
+                                          checked={checked}
+                                          onChange={() => {
+                                            setAddIndSelectedStudentIds((prev) =>
+                                              prev.includes(st.id)
+                                                ? prev.filter((id) => id !== st.id)
+                                                : [...prev, st.id]
+                                            );
+                                            if (addIndFeedback) setAddIndFeedback(null);
+                                          }}
+                                          className="w-3.5 h-3.5 rounded border-slate-300 text-indigo-700 focus:ring-indigo-500 shrink-0 cursor-pointer"
+                                        />
+                                        <span className="truncate">
+                                          {st.nombres} {st.apellidos}
+                                        </span>
+                                      </label>
+                                    );
+                                  })}
+                              </div>
+                            </>
+                          )}
+                        </div>
+                      )}
 
-              <div className="flex flex-wrap items-end justify-between gap-3 pt-1">
-                <div className="space-y-1.5">
-                  <span className="block text-[11px] font-semibold text-slate-700">
-                    Viñeta de marca en la boleta (tipo Word)
-                  </span>
-                  <IndicadorVinetaSelector
-                    value={newIndVineta}
-                    onChange={setNewIndVineta}
-                    ariaLabel="Viñeta para el nuevo indicador"
-                  />
-                </div>
+                    {/* Selector multi-grado (solo si elige "Varios grados") */}
+                    {addIndTargetMode === 'multi' && (
+                      <div className="space-y-2 pt-2 border-t border-slate-100">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="text-[11px] text-slate-600 font-medium">
+                            Marca los grados que recibirán este indicador ({addIndTargetGrades.length} seleccionados):
+                          </span>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {isAdmin && (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() => setAddIndTargetGrades([...INICIAL_NIVELES])}
+                                  className="px-2 py-0.5 text-[11px] font-medium bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 rounded cursor-pointer"
+                                >
+                                  Solo Inicial
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setAddIndTargetGrades(
+                                      availableGradosForUser.filter((g) => !isInicialNivel(g))
+                                    )
+                                  }
+                                  className="px-2 py-0.5 text-[11px] font-medium bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 rounded cursor-pointer"
+                                >
+                                  Solo Primaria
+                                </button>
+                              </>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => setAddIndTargetGrades([...availableGradosForUser])}
+                              className="px-2 py-0.5 text-[11px] font-medium bg-white hover:bg-slate-100 text-blue-800 border border-blue-200 rounded cursor-pointer"
+                            >
+                              Todos
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setAddIndTargetGrades([])}
+                              className="px-2 py-0.5 text-[11px] font-medium bg-white hover:bg-slate-100 text-slate-500 border border-slate-200 rounded cursor-pointer"
+                            >
+                              Limpiar
+                            </button>
+                          </div>
+                        </div>
 
-                <button
-                  type="submit"
-                  disabled={
-                    !newIndDesc.trim() ||
-                    effectiveAddTargetGrades.length === 0 ||
-                    (isSingleGradeAddMode &&
-                      effectiveAddTargetGrades[0] === activeBankGrado &&
-                      addIndStudentScope === 'specific' &&
-                      addIndSelectedStudentIds.length === 0)
-                  }
-                  className="w-full sm:w-auto flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 disabled:opacity-45 rounded-lg cursor-pointer"
-                >
-                  <Plus className="w-3.5 h-3.5" />
-                  <span>
-                    {effectiveAddTargetGrades.length === 0
-                      ? 'Selecciona al menos un grado'
-                      : effectiveAddTargetGrades.length > 1
-                        ? `Agregar indicador a ${effectiveAddTargetGrades.length} grados`
-                        : effectiveAddTargetGrades[0] === activeBankGrado &&
-                            addIndStudentScope === 'specific'
-                          ? addIndSelectedStudentIds.length === 0
-                            ? 'Selecciona al menos 1 alumno'
-                            : addIndSelectedStudentIds.length === 1
-                              ? 'Agregar para 1 alumno'
-                              : `Agregar para ${addIndSelectedStudentIds.length} alumnos`
-                          : `Agregar indicador a ${effectiveAddTargetGrades[0]}`}
-                  </span>
-                </button>
-              </div>
-
-              {addIndFeedback && (
-                <div className="flex items-center gap-2 p-2.5 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-900 text-xs font-medium">
-                  <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-                  <span>{addIndFeedback}</span>
-                </div>
-              )}
-            </form>
-
-            {/* Lista de indicadores del grado con arrastrar y soltar */}
-            <div className="bg-white border border-slate-200 rounded-xl p-4 sm:p-5 space-y-3">
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <div>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <h2 className="text-xs font-bold text-slate-900">
-                      Indicadores configurados ({activeGradeIndicators.length})
-                    </h2>
-                    {bankHeaderFeedback && (
-                      <span className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-semibold text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-md">
-                        <CheckCircle2 className="w-3 h-3 text-emerald-600" />
-                        <span>{bankHeaderFeedback}</span>
-                      </span>
+                        <div className="flex flex-wrap gap-1.5">
+                          {availableGradosForUser.map((g) => {
+                            const checked = addIndTargetGrades.includes(g);
+                            return (
+                              <button
+                                key={g}
+                                type="button"
+                                aria-pressed={checked}
+                                onClick={() => toggleAddIndTargetGrade(g)}
+                                className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded-md border transition-colors cursor-pointer ${
+                                  checked
+                                    ? 'bg-blue-700 text-white border-blue-700 shadow-2xs'
+                                    : 'bg-white text-slate-700 border-slate-200 hover:border-blue-300'
+                                }`}
+                              >
+                                <span
+                                  className={`w-3.5 h-3.5 rounded-xs border flex items-center justify-center ${
+                                    checked
+                                      ? 'bg-white text-blue-700 border-white'
+                                      : 'border-slate-300 bg-white'
+                                  }`}
+                                >
+                                  {checked && <Check className="w-2.5 h-2.5 stroke-[3]" />}
+                                </span>
+                                <span>{g}</span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
                     )}
                   </div>
-                  <span className="text-[11px] text-slate-500">
-                    {bankScopeFilter === 'all'
-                      ? 'Arrastra desde el icono lateral o usa las flechas para ordenar'
-                      : 'Mostrando filtro por alcance · Quita el filtro «Todos» para reordenar'}
-                  </span>
-                </div>
 
-                {activeGradeIndicators.length > 0 && (() => {
-                  const firstVineta = normalizeIndicadorVineta(
-                    activeGradeIndicators[0]?.vineta
-                  );
-                  const allSameVineta = activeGradeIndicators.every(
-                    (it) => normalizeIndicadorVineta(it.vineta) === firstVineta
-                  );
-                  return (
-                    <div className="flex flex-wrap items-center gap-2 bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-1.5">
-                      <span className="text-[11px] font-semibold text-slate-700 whitespace-nowrap">
-                        Aplicar viñeta a todos:
+                  <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
+                    <label className="sm:col-span-4 space-y-1">
+                      <span className="block text-[11px] font-semibold text-slate-700">
+                        Área de aprendizaje
                       </span>
-                      <IndicadorVinetaSelector
-                        size="sm"
-                        value={allSameVineta ? firstVineta : null}
-                        onChange={(v) => void handleApplyVinetaToAllGradeIndicators(v)}
-                        ariaLabel="Aplicar viñeta a todos los indicadores del grado"
+                      <input
+                        type="text"
+                        list={activeExtraMateria ? undefined : 'areas-indicadores-list'}
+                        readOnly={Boolean(activeExtraMateria)}
+                        value={activeExtraMateria ?? newIndArea}
+                        onChange={(e) => {
+                          if (!activeExtraMateria) setNewIndArea(e.target.value);
+                        }}
+                        placeholder="Ej. Lenguaje"
+                        className={`w-full px-2.5 py-2 text-xs font-medium border border-slate-200 rounded-md focus:outline-none ${
+                          activeExtraMateria
+                            ? 'bg-slate-100 text-slate-600 cursor-default'
+                            : 'bg-white focus:border-blue-600'
+                        }`}
                       />
-                    </div>
-                  );
-                })()}
-              </div>
+                    </label>
 
-              {activeGradeIndicators.length > 0 && (
-                <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100">
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    {[
-                      { id: 'all', label: `Todos (${activeGradeIndicators.length})` },
-                      {
-                        id: 'general',
-                        label: `Todo el grado (${
-                          activeGradeIndicators.filter(
-                            (it) => !Array.isArray(it.estudianteIds)
-                          ).length
-                        })`,
-                      },
-                      {
-                        id: 'specific',
-                        label: `Por alumno (${
-                          activeGradeIndicators.filter((it) =>
-                            Array.isArray(it.estudianteIds)
-                          ).length
-                        })`,
-                      },
-                    ].map((tab) => {
-                      const active = bankScopeFilter === tab.id;
-                      return (
-                        <button
-                          key={tab.id}
-                          type="button"
-                          onClick={() => setBankScopeFilter(tab.id)}
-                          className={`px-2.5 py-1 text-[11px] font-semibold rounded-md border transition-colors cursor-pointer ${
-                            active
-                              ? 'bg-blue-700 text-white border-blue-700'
-                              : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
-                          }`}
-                        >
-                          {tab.label}
-                        </button>
-                      );
-                    })}
+                    <label className="sm:col-span-8 space-y-1">
+                      <span className="block text-[11px] font-semibold text-slate-700">
+                        Descripción del indicador
+                      </span>
+                      <AutoGrowTextarea
+                        disallowLineBreaks
+                        value={newIndDesc}
+                        onValueChange={(val) => {
+                          setNewIndDesc(val);
+                          if (addIndFeedback) setAddIndFeedback(null);
+                        }}
+                        placeholder={
+                          addIndTargetMode === 'multi'
+                            ? `Escribe el indicador para ${effectiveAddTargetGrades.length} grados...`
+                            : addIndStudentScope === 'one' && selectedSingleStudent
+                              ? `Escribe el indicador solo para ${selectedSingleStudent.nombres} ${selectedSingleStudent.apellidos}...`
+                              : `Escribe el indicador para ${activeBankGrado}...`
+                        }
+                        className="w-full px-2.5 py-2 text-xs bg-white border border-slate-200 rounded-md focus:outline-none focus:border-blue-600"
+                      />
+                    </label>
                   </div>
 
-                  {activeBankStudents.length > 0 && (
-                    <label className="flex items-center gap-1.5 text-[11px] text-slate-600">
-                      <span className="font-medium whitespace-nowrap">Ver de alumno:</span>
-                      <select
-                        value={
-                          bankScopeFilter !== 'all' &&
-                          bankScopeFilter !== 'general' &&
-                          bankScopeFilter !== 'specific'
-                            ? bankScopeFilter
-                            : ''
-                        }
-                        onChange={(e) =>
-                          setBankScopeFilter(e.target.value || 'all')
-                        }
-                        className="px-2 py-1 text-[11px] font-medium bg-white border border-slate-200 rounded-md focus:outline-none focus:border-blue-600 max-w-[220px]"
-                      >
-                        <option value="">Todos los alumnos</option>
-                        {activeBankStudents.map((st) => (
-                          <option key={st.id} value={st.id}>
-                            {st.nombres} {st.apellidos}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
+                  <div className="flex flex-wrap items-end justify-between gap-3 pt-1">
+                    <div className="space-y-1.5">
+                      <span className="block text-[11px] font-semibold text-slate-700">
+                        Viñeta de marca en la boleta
+                      </span>
+                      <IndicadorVinetaSelector
+                        value={newIndVineta}
+                        onChange={setNewIndVineta}
+                        ariaLabel="Viñeta para el nuevo indicador"
+                      />
+                    </div>
+
+                    <button
+                      type="submit"
+                      disabled={
+                        !newIndDesc.trim() ||
+                        effectiveAddTargetGrades.length === 0 ||
+                        (isSingleGradeAddMode &&
+                          addIndStudentScope === 'one' &&
+                          !resolvedSingleStudentId) ||
+                        (isSingleGradeAddMode &&
+                          addIndStudentScope === 'specific' &&
+                          addIndSelectedStudentIds.length === 0)
+                      }
+                      className="w-full sm:w-auto flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 disabled:opacity-45 rounded-lg cursor-pointer"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>
+                        {effectiveAddTargetGrades.length === 0
+                          ? 'Selecciona al menos un grado'
+                          : addIndTargetMode === 'multi'
+                            ? `Agregar a ${effectiveAddTargetGrades.length} grados`
+                            : addIndStudentScope === 'one'
+                              ? selectedSingleStudent
+                                ? `Agregar indicador solo para ${selectedSingleStudent.nombres}`
+                                : 'Selecciona un alumno'
+                              : addIndStudentScope === 'specific'
+                                ? addIndSelectedStudentIds.length === 0
+                                  ? 'Selecciona al menos 1 alumno'
+                                  : addIndSelectedStudentIds.length === 1
+                                    ? 'Agregar para 1 alumno'
+                                    : `Agregar para ${addIndSelectedStudentIds.length} alumnos`
+                                : `Agregar a todo ${activeBankGrado}`}
+                      </span>
+                    </button>
+                  </div>
+
+                  {addIndFeedback && (
+                    <div className="flex items-center gap-2 p-2.5 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-900 text-xs font-medium">
+                      <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                      <span>{addIndFeedback}</span>
+                    </div>
                   )}
-                </div>
-              )}
+                </form>
+              );
+            })()}
 
-              {activeGradeIndicators.length === 0 ? (
-                <div className="p-6 border border-dashed border-slate-200 rounded-lg text-center text-xs text-slate-500">
-                  Aún no hay indicadores en {activeBankGrado}. Añade el primero usando el formulario de arriba.
-                </div>
-              ) : (() => {
-                const isReorderDisabled = bankScopeFilter !== 'all';
-                const indexedIndicators = activeGradeIndicators
-                  .map((item, origIdx) => ({ item, origIdx }))
-                  .filter(({ item }) => {
-                    if (bankScopeFilter === 'all') return true;
-                    if (bankScopeFilter === 'general') {
-                      return !Array.isArray(item.estudianteIds);
-                    }
-                    if (bankScopeFilter === 'specific') {
-                      return Array.isArray(item.estudianteIds);
-                    }
-                    return doesIndicatorApplyToStudent(item, bankScopeFilter);
-                  });
+            {/* Lista de indicadores del grado con arrastrar y soltar */}
+            {(() => {
+              const displayItems = activeExtraMateria
+                ? activeGradeIndicators.map((indicator) => ({
+                    kind: 'grade' as const,
+                    materia: undefined as MateriaExtraacademica | undefined,
+                    indicator,
+                  }))
+                : unifiedGradeIndicators;
+              const extraCountInList = activeExtraMateria
+                ? 0
+                : unifiedGradeIndicators.filter((entry) => entry.kind === 'extra')
+                    .length;
+              const isReorderDisabled = bankScopeFilter !== 'all';
+              const indexedIndicators = displayItems
+                .map((entry, origIdx) => ({ entry, origIdx }))
+                .filter(({ entry }) => {
+                  if (bankScopeFilter === 'all') return true;
+                  if (bankScopeFilter === 'general') {
+                    return !Array.isArray(entry.indicator.estudianteIds);
+                  }
+                  if (bankScopeFilter === 'specific') {
+                    return Array.isArray(entry.indicator.estudianteIds);
+                  }
+                  return doesIndicatorApplyToStudent(
+                    entry.indicator,
+                    bankScopeFilter
+                  );
+                });
 
-                if (indexedIndicators.length === 0) {
-                  return (
+              return (
+                <div className="bg-white border border-slate-200 rounded-xl p-4 sm:p-5 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <h2 className="text-xs font-bold text-slate-900">
+                          Indicadores configurados ({displayItems.length})
+                        </h2>
+                        {bankHeaderFeedback && (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-semibold text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-md">
+                            <CheckCircle2 className="w-3 h-3 text-emerald-600" />
+                            <span>{bankHeaderFeedback}</span>
+                          </span>
+                        )}
+                      </div>
+                      <span className="text-[11px] text-slate-500">
+                        {isReorderDisabled
+                          ? 'Mostrando filtro por alcance · Quita el filtro «Todos» para reordenar'
+                          : extraCountInList > 0
+                            ? 'Arrastra desde el icono lateral o usa las flechas para ordenar (incluye indicadores extraacadémicos en modo solo lectura)'
+                            : 'Arrastra desde el icono lateral o usa las flechas para ordenar'}
+                      </span>
+                    </div>
+
+                    {activeGradeIndicators.length > 0 && (() => {
+                      const firstVineta = normalizeIndicadorVineta(
+                        activeGradeIndicators[0]?.vineta
+                      );
+                      const allSameVineta = activeGradeIndicators.every(
+                        (it) => normalizeIndicadorVineta(it.vineta) === firstVineta
+                      );
+                      return (
+                        <div className="flex flex-wrap items-center gap-2 bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-1.5">
+                          <span className="text-[11px] font-semibold text-slate-700 whitespace-nowrap">
+                            Aplicar viñeta a todos:
+                          </span>
+                          <IndicadorVinetaSelector
+                            size="sm"
+                            value={allSameVineta ? firstVineta : null}
+                            onChange={(v) => void handleApplyVinetaToAllGradeIndicators(v)}
+                            ariaLabel="Aplicar viñeta a todos los indicadores del grado"
+                          />
+                        </div>
+                      );
+                    })()}
+                  </div>
+
+                  {displayItems.length > 0 && (
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {[
+                          { id: 'all', label: `Todos (${displayItems.length})` },
+                          {
+                            id: 'general',
+                            label: `Todo el grado (${
+                              displayItems.filter(
+                                (it) => !Array.isArray(it.indicator.estudianteIds)
+                              ).length
+                            })`,
+                          },
+                          {
+                            id: 'specific',
+                            label: `Por alumno (${
+                              displayItems.filter((it) =>
+                                Array.isArray(it.indicator.estudianteIds)
+                              ).length
+                            })`,
+                          },
+                        ].map((tab) => {
+                          const active = bankScopeFilter === tab.id;
+                          return (
+                            <button
+                              key={tab.id}
+                              type="button"
+                              onClick={() => setBankScopeFilter(tab.id)}
+                              className={`px-2.5 py-1 text-[11px] font-semibold rounded-md border transition-colors cursor-pointer ${
+                                active
+                                  ? 'bg-blue-700 text-white border-blue-700'
+                                  : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
+                              }`}
+                            >
+                              {tab.label}
+                            </button>
+                          );
+                        })}
+                      </div>
+
+                      {activeBankStudents.length > 0 && (
+                        <label className="flex items-center gap-1.5 text-[11px] text-slate-600">
+                          <span className="font-medium whitespace-nowrap">Ver de alumno:</span>
+                          <select
+                            value={
+                              bankScopeFilter !== 'all' &&
+                              bankScopeFilter !== 'general' &&
+                              bankScopeFilter !== 'specific'
+                                ? bankScopeFilter
+                                : ''
+                            }
+                            onChange={(e) =>
+                              setBankScopeFilter(e.target.value || 'all')
+                            }
+                            className="px-2 py-1 text-[11px] font-medium bg-white border border-slate-200 rounded-md focus:outline-none focus:border-blue-600 max-w-[220px]"
+                          >
+                            <option value="">Todos los alumnos</option>
+                            {activeBankStudents.map((st) => (
+                              <option key={st.id} value={st.id}>
+                                {st.nombres} {st.apellidos}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+                      )}
+                    </div>
+                  )}
+
+                  {displayItems.length === 0 ? (
+                    <div className="p-6 border border-dashed border-slate-200 rounded-lg text-center text-xs text-slate-500">
+                      Aún no hay indicadores en {activeBankGrado}. Añade el primero usando el formulario de arriba.
+                    </div>
+                  ) : indexedIndicators.length === 0 ? (
                     <div className="p-5 border border-dashed border-slate-200 rounded-lg text-center space-y-2">
                       <p className="text-xs text-slate-500">
                         No hay indicadores que coincidan con este filtro.
@@ -2917,438 +3399,688 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
                         Ver todos los indicadores
                       </button>
                     </div>
-                  );
-                }
+                  ) : (
+                    <div className="space-y-2.5">
+                      {indexedIndicators.map(({ entry, origIdx }) => {
+                        const item = entry.indicator;
+                        const isExtraReadOnlyCard = entry.kind === 'extra';
+                        const isDropTarget =
+                          !isReorderDisabled &&
+                          dragOverIndIndex === origIdx &&
+                          draggingIndIndex !== origIdx;
 
-                return (
-                  <div className="space-y-2.5">
-                    {indexedIndicators.map(({ item, origIdx }) => {
-                      const isDropTarget =
-                        !isReorderDisabled &&
-                        dragOverIndIndex === origIdx &&
-                        draggingIndIndex !== origIdx;
-                      const draft = editingIndDrafts[item.id];
-                      const currentArea = draft ? draft.area : item.area;
-                      const currentDesc = draft ? draft.descripcion : item.descripcion;
-                      const currentVineta = draft
-                        ? draft.vineta
-                        : normalizeIndicadorVineta(item.vineta);
-                      const currentEstudianteIds = draft
-                        ? draft.estudianteIds
-                        : normalizeEstudianteIds(item.estudianteIds);
-                      const scopeInfo = describeIndicatorScope(
-                        currentEstudianteIds,
-                        activeBankStudents
-                      );
-                      const isAssignExpanded = expandedAssignIndId === item.id;
-                      const isDirty = Boolean(draft);
-                      const isSavingThis = savingIndId === item.id;
-                      const rowFeedback = indSaveFeedback[item.id];
-                      const validSelectedInGrade = Array.isArray(currentEstudianteIds)
-                        ? currentEstudianteIds.filter((id) =>
-                            activeBankStudentMap.has(id)
-                          )
-                        : [];
+                        if (isExtraReadOnlyCard) {
+                          const materiaLabel = entry.materia ?? (item.area || 'Extraacadémica');
+                          const extraTeachers = entry.materia
+                            ? extraTeachersByMateria.get(entry.materia) ?? []
+                            : [];
+                          const currentEstudianteIds = normalizeEstudianteIds(
+                            item.estudianteIds
+                          );
+                          const scopeInfo = describeIndicatorScope(
+                            currentEstudianteIds,
+                            activeBankStudents
+                          );
+                          const currentVineta = normalizeIndicadorVineta(item.vineta);
 
-                      return (
-                        <div
-                          key={item.id}
-                          draggable={!isDirty && !isReorderDisabled}
-                          onDragStart={(e) => {
-                            if (isDirty || isReorderDisabled) return;
-                            setDraggingIndIndex(origIdx);
-                            e.dataTransfer.effectAllowed = 'move';
-                            e.dataTransfer.setData('text/plain', String(origIdx));
-                          }}
-                          onDragOver={(e) => {
-                            if (isReorderDisabled) return;
-                            e.preventDefault();
-                            e.dataTransfer.dropEffect = 'move';
-                            if (dragOverIndIndex !== origIdx) {
-                              setDragOverIndIndex(origIdx);
-                            }
-                          }}
-                          onDrop={(e) => {
-                            if (isReorderDisabled) return;
-                            e.preventDefault();
-                            const fromIdx = draggingIndIndex;
-                            setDraggingIndIndex(null);
-                            setDragOverIndIndex(null);
-                            if (fromIdx !== null) {
-                              void reorderBankIndicators(fromIdx, origIdx);
-                            }
-                          }}
-                          onDragEnd={() => {
-                            setDraggingIndIndex(null);
-                            setDragOverIndIndex(null);
-                          }}
-                          className={`p-3.5 border rounded-xl space-y-2.5 transition-all focus-within:border-blue-600 ${
-                            isDropTarget
-                              ? 'border-blue-600 bg-blue-50/50'
-                              : draggingIndIndex === origIdx
-                                ? 'border-slate-300 bg-slate-100 opacity-65'
-                                : isDirty
-                                  ? 'border-blue-400 bg-blue-50/20'
-                                  : rowFeedback?.type === 'ok'
-                                    ? 'border-emerald-300 bg-emerald-50/20'
-                                    : 'border-slate-200 bg-white'
-                          }`}
-                        >
-                          <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-100">
-                            <div className="flex flex-wrap items-center gap-2 min-w-0">
-                              <span
-                                title={
-                                  isReorderDisabled
-                                    ? 'Quita el filtro para reordenar'
-                                    : 'Arrastrar para reordenar'
+                          return (
+                            <div
+                              key={`extra_${materiaLabel}_${item.id}`}
+                              draggable={!isReorderDisabled}
+                              onDragStart={(e) => {
+                                if (isReorderDisabled) return;
+                                setDraggingIndIndex(origIdx);
+                                e.dataTransfer.effectAllowed = 'move';
+                                e.dataTransfer.setData('text/plain', String(origIdx));
+                              }}
+                              onDragOver={(e) => {
+                                if (isReorderDisabled) return;
+                                e.preventDefault();
+                                e.dataTransfer.dropEffect = 'move';
+                                if (dragOverIndIndex !== origIdx) {
+                                  setDragOverIndIndex(origIdx);
                                 }
-                                className={`shrink-0 p-1 -ml-1 ${
-                                  isReorderDisabled
-                                    ? 'text-slate-200 cursor-not-allowed'
-                                    : 'text-slate-400 hover:text-slate-700 cursor-grab active:cursor-grabbing'
-                                }`}
-                              >
-                                <GripVertical className="w-4 h-4" />
-                              </span>
-                              <span className="text-xs font-bold text-slate-900 tabular-nums">
-                                Indicador #{origIdx + 1}
-                              </span>
-                              <span className="text-[11px] text-slate-500 truncate">
-                                · {currentArea || 'Sin área'}
-                              </span>
-                              <span
-                                title={scopeInfo.namesPreview || scopeInfo.badgeText}
-                                className={`inline-flex items-center gap-1 px-2 py-0.5 text-[10px] font-semibold rounded border ${
-                                  scopeInfo.isAll
-                                    ? 'bg-slate-50 text-slate-600 border-slate-200'
-                                    : scopeInfo.count === 0
-                                      ? 'bg-amber-50 text-amber-800 border-amber-200'
-                                      : 'bg-indigo-50 text-indigo-800 border-indigo-200'
-                                }`}
-                              >
-                                <UserCheck className="w-3 h-3 shrink-0" />
-                                <span>{scopeInfo.badgeText}</span>
-                              </span>
-                              {isDirty && (
-                                <span className="inline-flex items-center px-2 py-0.5 text-[10px] font-semibold text-amber-800 bg-amber-50 border border-amber-200 rounded">
-                                  Cambios sin guardar
-                                </span>
-                              )}
-                              {!isDirty && rowFeedback?.type === 'ok' && (
-                                <span className="inline-flex items-center gap-1 px-2 py-0.5 text-[10px] font-semibold text-emerald-800 bg-emerald-50 border border-emerald-200 rounded">
-                                  <CheckCircle2 className="w-3 h-3 text-emerald-600" />
-                                  <span>{rowFeedback.text}</span>
-                                </span>
-                              )}
-                            </div>
-
-                            <div className="flex flex-wrap items-center gap-1 shrink-0">
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  if (isAssignExpanded) {
-                                    setExpandedAssignIndId(null);
-                                  } else {
-                                    setExpandedAssignIndId(item.id);
-                                    setAssignIndStudentSearch('');
-                                  }
-                                }}
-                                className={`inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded-md border transition-colors cursor-pointer ${
-                                  isAssignExpanded
-                                    ? 'bg-indigo-700 text-white border-indigo-700'
-                                    : 'bg-white text-indigo-700 border-indigo-200 hover:bg-indigo-50'
-                                }`}
-                              >
-                                <UserCheck className="w-3 h-3" />
-                                <span>Asignar alumnos</span>
-                              </button>
-                              {isDirty && (
-                                <>
-                                  <button
-                                    type="button"
-                                    disabled={isSavingThis}
-                                    onClick={() => handleDiscardIndicatorEdit(item.id)}
-                                    className="px-2 py-1 text-[11px] font-medium text-slate-600 hover:text-slate-900 bg-white border border-slate-200 hover:bg-slate-50 rounded-md cursor-pointer disabled:opacity-50"
+                              }}
+                              onDrop={(e) => {
+                                if (isReorderDisabled) return;
+                                e.preventDefault();
+                                const fromIdx = draggingIndIndex;
+                                setDraggingIndIndex(null);
+                                setDragOverIndIndex(null);
+                                if (fromIdx !== null) {
+                                  void reorderBankIndicators(fromIdx, origIdx);
+                                }
+                              }}
+                              onDragEnd={() => {
+                                setDraggingIndIndex(null);
+                                setDragOverIndIndex(null);
+                              }}
+                              className={`p-3.5 border rounded-xl space-y-2.5 transition-all ${
+                                isDropTarget
+                                  ? 'border-blue-600 bg-blue-50/50'
+                                  : draggingIndIndex === origIdx
+                                    ? 'border-slate-300 bg-slate-100 opacity-65'
+                                    : 'border-slate-200 bg-slate-50/50'
+                              }`}
+                            >
+                              <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-200/80">
+                                <div className="flex flex-wrap items-center gap-2 min-w-0">
+                                  <span
+                                    title={
+                                      isReorderDisabled
+                                        ? 'Quita el filtro para reordenar'
+                                        : 'Arrastrar para reordenar'
+                                    }
+                                    className={`shrink-0 p-1 -ml-1 ${
+                                      isReorderDisabled
+                                        ? 'text-slate-200 cursor-not-allowed'
+                                        : 'text-slate-400 hover:text-slate-700 cursor-grab active:cursor-grabbing'
+                                    }`}
                                   >
-                                    Cancelar
-                                  </button>
-                                  <button
-                                    type="button"
-                                    disabled={isSavingThis || !currentDesc.trim()}
-                                    onClick={() => void handleCommitIndicatorEdit(item)}
-                                    className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-md cursor-pointer disabled:opacity-50"
-                                  >
-                                    <Save className="w-3 h-3" />
-                                    <span>{isSavingThis ? 'Guardando...' : 'Guardar cambios'}</span>
-                                  </button>
-                                </>
-                              )}
-                              <button
-                                type="button"
-                                disabled={isReorderDisabled || origIdx === 0}
-                                onClick={() =>
-                                  void reorderBankIndicators(origIdx, origIdx - 1)
-                                }
-                                title="Subir indicador"
-                                className="p-2 sm:p-1 text-slate-500 hover:text-slate-800 disabled:opacity-30 cursor-pointer"
-                              >
-                                <ArrowUp className="w-4 h-4 sm:w-3.5 sm:h-3.5" />
-                              </button>
-                              <button
-                                type="button"
-                                disabled={
-                                  isReorderDisabled ||
-                                  origIdx === activeGradeIndicators.length - 1
-                                }
-                                onClick={() =>
-                                  void reorderBankIndicators(origIdx, origIdx + 1)
-                                }
-                                title="Bajar indicador"
-                                className="p-2 sm:p-1 text-slate-500 hover:text-slate-800 disabled:opacity-30 cursor-pointer"
-                              >
-                                <ArrowDown className="w-4 h-4 sm:w-3.5 sm:h-3.5" />
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => openDeleteIndicatorModal(item)}
-                                title="Eliminar indicador de este grado"
-                                className="p-2 sm:p-1 text-slate-400 hover:text-red-600 cursor-pointer"
-                              >
-                                <Trash2 className="w-4 h-4 sm:w-3.5 sm:h-3.5" />
-                              </button>
-                            </div>
-                          </div>
-
-                          <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
-                            <label className="sm:col-span-4 space-y-1">
-                              <span className="block text-[11px] font-medium text-slate-600">
-                                Área (Indicador #{origIdx + 1})
-                              </span>
-                              <input
-                                type="text"
-                                list="areas-indicadores-list"
-                                value={currentArea}
-                                onChange={(e) =>
-                                  handleStageIndicatorEdit(item, {
-                                    area: e.target.value,
-                                  })
-                                }
-                                className="w-full px-2.5 py-1.5 text-xs font-semibold bg-slate-50 border border-slate-200 rounded-md focus:outline-none focus:border-blue-600"
-                              />
-                            </label>
-
-                            <label className="sm:col-span-8 space-y-1">
-                              <span className="block text-[11px] font-medium text-slate-600">
-                                Descripción del indicador #{origIdx + 1}
-                              </span>
-                              <AutoGrowTextarea
-                                disallowLineBreaks
-                                value={currentDesc}
-                                onValueChange={(val) =>
-                                  handleStageIndicatorEdit(item, {
-                                    descripcion: val,
-                                  })
-                                }
-                                className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-200 rounded-md focus:outline-none focus:border-blue-600"
-                              />
-                            </label>
-                          </div>
-
-                          {isAssignExpanded && (
-                            <div className="p-3 rounded-lg bg-indigo-50/40 border border-indigo-200 space-y-2.5">
-                              <div className="flex flex-wrap items-center justify-between gap-2">
-                                <div>
-                                  <span className="block text-xs font-bold text-indigo-950">
-                                    Estudiantes asignados a este indicador
+                                    <GripVertical className="w-4 h-4" />
                                   </span>
-                                  <span className="block text-[11px] text-slate-600">
-                                    Elige si aplica a todo {activeBankGrado} o solo a alumnos específicos. Al terminar, pulsa «Guardar cambios».
+                                  <span className="text-xs font-bold text-slate-900 tabular-nums">
+                                    Indicador #{origIdx + 1}
+                                  </span>
+                                  <span className="text-[11px] font-semibold text-indigo-800">
+                                    · Extraacadémica: {materiaLabel}
+                                  </span>
+                                  {extraTeachers.length > 0 && (
+                                    <span className="text-[11px] text-slate-500 truncate">
+                                      (Prof. {extraTeachers.join(', ')})
+                                    </span>
+                                  )}
+                                  <span
+                                    title={scopeInfo.namesPreview || scopeInfo.badgeText}
+                                    className={`inline-flex items-center gap-1 px-2 py-0.5 text-[10px] font-semibold rounded border ${
+                                      scopeInfo.isAll
+                                        ? 'bg-white text-slate-600 border-slate-200'
+                                        : scopeInfo.count === 0
+                                          ? 'bg-amber-50 text-amber-800 border-amber-200'
+                                          : 'bg-indigo-50 text-indigo-800 border-indigo-200'
+                                    }`}
+                                  >
+                                    <UserCheck className="w-3 h-3 shrink-0" />
+                                    <span>{scopeInfo.badgeText}</span>
                                   </span>
                                 </div>
-                                <div className="inline-flex rounded-lg border border-indigo-200 bg-white p-0.5">
+
+                                <div className="flex flex-wrap items-center gap-1 shrink-0">
+                                  {isAdmin && entry.materia && (
+                                    <button
+                                      type="button"
+                                      onClick={() => setBankAreaMode(entry.materia!)}
+                                      className="px-2 py-1 text-[11px] font-medium text-indigo-700 bg-white hover:bg-indigo-50 border border-indigo-200 rounded-md cursor-pointer"
+                                    >
+                                      Editar en {entry.materia}
+                                    </button>
+                                  )}
+                                  <span className="px-2 py-0.5 text-[10px] font-semibold text-slate-500 bg-white border border-slate-200 rounded">
+                                    Solo lectura
+                                  </span>
                                   <button
                                     type="button"
+                                    disabled={isReorderDisabled || origIdx === 0}
                                     onClick={() =>
-                                      handleStageIndicatorEdit(item, {
-                                        estudianteIds: undefined,
-                                      })
+                                      void reorderBankIndicators(origIdx, origIdx - 1)
                                     }
-                                    className={`px-2.5 py-1 text-[11px] font-semibold rounded-md transition-colors cursor-pointer ${
-                                      !Array.isArray(currentEstudianteIds)
-                                        ? 'bg-indigo-700 text-white'
-                                        : 'text-slate-600 hover:text-slate-900'
-                                    }`}
+                                    title="Subir indicador"
+                                    className="p-2 sm:p-1 text-slate-500 hover:text-slate-800 disabled:opacity-30 cursor-pointer"
                                   >
-                                    Todo el grado
+                                    <ArrowUp className="w-4 h-4 sm:w-3.5 sm:h-3.5" />
                                   </button>
                                   <button
                                     type="button"
-                                    onClick={() => {
-                                      if (!Array.isArray(currentEstudianteIds)) {
-                                        handleStageIndicatorEdit(item, {
-                                          estudianteIds: activeBankStudents.map(
-                                            (s) => s.id
-                                          ),
-                                        });
-                                      }
-                                    }}
-                                    className={`px-2.5 py-1 text-[11px] font-semibold rounded-md transition-colors cursor-pointer ${
-                                      Array.isArray(currentEstudianteIds)
-                                        ? 'bg-indigo-700 text-white'
-                                        : 'text-slate-600 hover:text-slate-900'
-                                    }`}
+                                    disabled={
+                                      isReorderDisabled ||
+                                      origIdx === displayItems.length - 1
+                                    }
+                                    onClick={() =>
+                                      void reorderBankIndicators(origIdx, origIdx + 1)
+                                    }
+                                    title="Bajar indicador"
+                                    className="p-2 sm:p-1 text-slate-500 hover:text-slate-800 disabled:opacity-30 cursor-pointer"
                                   >
-                                    Alumnos específicos
+                                    <ArrowDown className="w-4 h-4 sm:w-3.5 sm:h-3.5" />
                                   </button>
                                 </div>
                               </div>
 
-                              {Array.isArray(currentEstudianteIds) && (
-                                <div className="space-y-2 pt-2 border-t border-indigo-200/70">
-                                  {activeBankStudents.length === 0 ? (
-                                    <p className="text-[11px] text-slate-600">
-                                      No hay estudiantes registrados actualmente en {activeBankGrado}.
-                                    </p>
-                                  ) : (
-                                    <>
-                                      <div className="flex flex-wrap items-center justify-between gap-2">
-                                        <div className="relative flex-1 min-w-[180px]">
-                                          <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-                                          <input
-                                            type="text"
-                                            value={assignIndStudentSearch}
-                                            onChange={(e) =>
-                                              setAssignIndStudentSearch(e.target.value)
-                                            }
-                                            placeholder="Buscar estudiante..."
-                                            className="w-full pl-8 pr-2.5 py-1 text-xs bg-white border border-slate-200 rounded-md focus:outline-none focus:border-indigo-600"
-                                          />
-                                        </div>
-                                        <div className="flex items-center gap-1.5">
-                                          <span className="text-[11px] font-semibold text-indigo-900 tabular-nums">
-                                            {validSelectedInGrade.length} de{' '}
-                                            {activeBankStudents.length}
-                                          </span>
-                                          <button
-                                            type="button"
-                                            onClick={() =>
-                                              handleStageIndicatorEdit(item, {
-                                                estudianteIds: activeBankStudents.map(
-                                                  (s) => s.id
-                                                ),
-                                              })
-                                            }
-                                            className="px-2 py-0.5 text-[11px] font-medium bg-white hover:bg-slate-100 text-indigo-800 border border-indigo-200 rounded cursor-pointer"
-                                          >
-                                            Todos
-                                          </button>
-                                          <button
-                                            type="button"
-                                            onClick={() =>
-                                              handleStageIndicatorEdit(item, {
-                                                estudianteIds: [],
-                                              })
-                                            }
-                                            className="px-2 py-0.5 text-[11px] font-medium bg-white hover:bg-slate-100 text-slate-600 border border-slate-200 rounded cursor-pointer"
-                                          >
-                                            Ninguno
-                                          </button>
-                                        </div>
-                                      </div>
+                              <p className="text-xs text-slate-800 leading-relaxed">
+                                {item.descripcion}
+                              </p>
 
-                                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-1.5 max-h-44 overflow-y-auto pr-1">
-                                        {activeBankStudents
-                                          .filter((st) => {
-                                            const q = assignIndStudentSearch
-                                              .trim()
-                                              .toLowerCase();
-                                            if (!q) return true;
-                                            return `${st.nombres} ${st.apellidos} ${st.cedulaEscolar}`
-                                              .toLowerCase()
-                                              .includes(q);
-                                          })
-                                          .map((st) => {
-                                            const checked =
-                                              validSelectedInGrade.includes(st.id);
-                                            return (
-                                              <label
-                                                key={st.id}
-                                                className={`flex items-center gap-2 px-2.5 py-1.5 text-xs rounded-md border cursor-pointer transition-colors ${
-                                                  checked
-                                                    ? 'bg-white border-indigo-500 text-indigo-950 font-medium'
-                                                    : 'bg-white/80 border-slate-200 text-slate-600 hover:border-slate-300'
-                                                }`}
-                                              >
-                                                <input
-                                                  type="checkbox"
-                                                  checked={checked}
-                                                  onChange={() => {
-                                                    const nextIds = checked
-                                                      ? validSelectedInGrade.filter(
-                                                          (id) => id !== st.id
-                                                        )
-                                                      : [
-                                                          ...validSelectedInGrade,
-                                                          st.id,
-                                                        ];
-                                                    handleStageIndicatorEdit(item, {
-                                                      estudianteIds: nextIds,
-                                                    });
-                                                  }}
-                                                  className="w-3.5 h-3.5 rounded border-slate-300 text-indigo-700 focus:ring-indigo-500 shrink-0 cursor-pointer"
-                                                />
-                                                <span className="truncate">
-                                                  {st.nombres} {st.apellidos}
-                                                </span>
-                                              </label>
-                                            );
-                                          })}
-                                      </div>
-                                    </>
+                              <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-200/70">
+                                <div className="inline-flex items-center gap-1.5 text-[11px] text-slate-600">
+                                  <span className="inline-flex items-center justify-center w-5 h-5 rounded border border-slate-200 bg-white text-slate-700">
+                                    <IndicadorVinetaIcon
+                                      vineta={currentVineta}
+                                      sizePx={11}
+                                      strokeWidth={2.5}
+                                    />
+                                  </span>
+                                  <span>
+                                    Texto y estimación gestionados por {materiaLabel} (puedes reordenarlo en la boleta)
+                                  </span>
+                                </div>
+
+                                {scopeInfo.namesPreview && (
+                                  <span className="text-[11px] text-slate-500 truncate max-w-md">
+                                    Alumnos: {scopeInfo.namesPreview}
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+                          );
+                        }
+
+                        const draft = editingIndDrafts[item.id];
+                        const currentArea = draft ? draft.area : item.area;
+                        const currentDesc = draft ? draft.descripcion : item.descripcion;
+                        const currentVineta = draft
+                          ? draft.vineta
+                          : normalizeIndicadorVineta(item.vineta);
+                        const currentEstudianteIds = draft
+                          ? draft.estudianteIds
+                          : normalizeEstudianteIds(item.estudianteIds);
+                        const scopeInfo = describeIndicatorScope(
+                          currentEstudianteIds,
+                          activeBankStudents
+                        );
+                        const isAssignExpanded = expandedAssignIndId === item.id;
+                        const isDirty = Boolean(draft);
+                        const isSavingThis = savingIndId === item.id;
+                        const rowFeedback = indSaveFeedback[item.id];
+                        const validSelectedInGrade = Array.isArray(currentEstudianteIds)
+                          ? currentEstudianteIds.filter((id) =>
+                              activeBankStudentMap.has(id)
+                            )
+                          : [];
+
+                        return (
+                          <div
+                            key={item.id}
+                            draggable={!isDirty && !isReorderDisabled}
+                            onDragStart={(e) => {
+                              if (isDirty || isReorderDisabled) return;
+                              setDraggingIndIndex(origIdx);
+                              e.dataTransfer.effectAllowed = 'move';
+                              e.dataTransfer.setData('text/plain', String(origIdx));
+                            }}
+                            onDragOver={(e) => {
+                              if (isReorderDisabled) return;
+                              e.preventDefault();
+                              e.dataTransfer.dropEffect = 'move';
+                              if (dragOverIndIndex !== origIdx) {
+                                setDragOverIndIndex(origIdx);
+                              }
+                            }}
+                            onDrop={(e) => {
+                              if (isReorderDisabled) return;
+                              e.preventDefault();
+                              const fromIdx = draggingIndIndex;
+                              setDraggingIndIndex(null);
+                              setDragOverIndIndex(null);
+                              if (fromIdx !== null) {
+                                void reorderBankIndicators(fromIdx, origIdx);
+                              }
+                            }}
+                            onDragEnd={() => {
+                              setDraggingIndIndex(null);
+                              setDragOverIndIndex(null);
+                            }}
+                            className={`p-3.5 border rounded-xl space-y-2.5 transition-all focus-within:border-blue-600 ${
+                              isDropTarget
+                                ? 'border-blue-600 bg-blue-50/50'
+                                : draggingIndIndex === origIdx
+                                  ? 'border-slate-300 bg-slate-100 opacity-65'
+                                  : isDirty
+                                    ? 'border-blue-400 bg-blue-50/20'
+                                    : rowFeedback?.type === 'ok'
+                                      ? 'border-emerald-300 bg-emerald-50/20'
+                                      : 'border-slate-200 bg-white'
+                            }`}
+                          >
+                            <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-100">
+                              <div className="flex flex-wrap items-center gap-2 min-w-0">
+                                <span
+                                  title={
+                                    isReorderDisabled
+                                      ? 'Quita el filtro para reordenar'
+                                      : 'Arrastrar para reordenar'
+                                  }
+                                  className={`shrink-0 p-1 -ml-1 ${
+                                    isReorderDisabled
+                                      ? 'text-slate-200 cursor-not-allowed'
+                                      : 'text-slate-400 hover:text-slate-700 cursor-grab active:cursor-grabbing'
+                                  }`}
+                                >
+                                  <GripVertical className="w-4 h-4" />
+                                </span>
+                                <span className="text-xs font-bold text-slate-900 tabular-nums">
+                                  Indicador #{origIdx + 1}
+                                </span>
+                                <span className="text-[11px] text-slate-500 truncate">
+                                  · {currentArea || 'Sin área'}
+                                </span>
+                                <span
+                                  title={scopeInfo.namesPreview || scopeInfo.badgeText}
+                                  className={`inline-flex items-center gap-1 px-2 py-0.5 text-[10px] font-semibold rounded border ${
+                                    scopeInfo.isAll
+                                      ? 'bg-slate-50 text-slate-600 border-slate-200'
+                                      : scopeInfo.count === 0
+                                        ? 'bg-amber-50 text-amber-800 border-amber-200'
+                                        : 'bg-indigo-50 text-indigo-800 border-indigo-200'
+                                  }`}
+                                >
+                                  <UserCheck className="w-3 h-3 shrink-0" />
+                                  <span>{scopeInfo.badgeText}</span>
+                                </span>
+                                {isDirty && (
+                                  <span className="inline-flex items-center px-2 py-0.5 text-[10px] font-semibold text-amber-800 bg-amber-50 border border-amber-200 rounded">
+                                    Cambios sin guardar
+                                  </span>
+                                )}
+                                {!isDirty && rowFeedback?.type === 'ok' && (
+                                  <span className="inline-flex items-center gap-1 px-2 py-0.5 text-[10px] font-semibold text-emerald-800 bg-emerald-50 border border-emerald-200 rounded">
+                                    <CheckCircle2 className="w-3 h-3 text-emerald-600" />
+                                    <span>{rowFeedback.text}</span>
+                                  </span>
+                                )}
+                              </div>
+
+                              <div className="flex flex-wrap items-center gap-1 shrink-0">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    if (isAssignExpanded) {
+                                      setExpandedAssignIndId(null);
+                                    } else {
+                                      setExpandedAssignIndId(item.id);
+                                      setAssignIndStudentSearch('');
+                                    }
+                                  }}
+                                  className={`inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded-md border transition-colors cursor-pointer ${
+                                    isAssignExpanded
+                                      ? 'bg-indigo-700 text-white border-indigo-700'
+                                      : 'bg-white text-indigo-700 border-indigo-200 hover:bg-indigo-50'
+                                  }`}
+                                >
+                                  <UserCheck className="w-3 h-3" />
+                                  <span>Asignar alumnos</span>
+                                </button>
+                                {isDirty && (
+                                  <>
+                                    <button
+                                      type="button"
+                                      disabled={isSavingThis}
+                                      onClick={() => handleDiscardIndicatorEdit(item.id)}
+                                      className="px-2 py-1 text-[11px] font-medium text-slate-600 hover:text-slate-900 bg-white border border-slate-200 hover:bg-slate-50 rounded-md cursor-pointer disabled:opacity-50"
+                                    >
+                                      Cancelar
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={isSavingThis || !currentDesc.trim()}
+                                      onClick={() => void handleCommitIndicatorEdit(item)}
+                                      className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-md cursor-pointer disabled:opacity-50"
+                                    >
+                                      <Save className="w-3 h-3" />
+                                      <span>{isSavingThis ? 'Guardando...' : 'Guardar cambios'}</span>
+                                    </button>
+                                  </>
+                                )}
+                                <button
+                                  type="button"
+                                  disabled={isReorderDisabled || origIdx === 0}
+                                  onClick={() =>
+                                    void reorderBankIndicators(origIdx, origIdx - 1)
+                                  }
+                                  title="Subir indicador"
+                                  className="p-2 sm:p-1 text-slate-500 hover:text-slate-800 disabled:opacity-30 cursor-pointer"
+                                >
+                                  <ArrowUp className="w-4 h-4 sm:w-3.5 sm:h-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={
+                                    isReorderDisabled ||
+                                    origIdx === displayItems.length - 1
+                                  }
+                                  onClick={() =>
+                                    void reorderBankIndicators(origIdx, origIdx + 1)
+                                  }
+                                  title="Bajar indicador"
+                                  className="p-2 sm:p-1 text-slate-500 hover:text-slate-800 disabled:opacity-30 cursor-pointer"
+                                >
+                                  <ArrowDown className="w-4 h-4 sm:w-3.5 sm:h-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => openDeleteIndicatorModal(item)}
+                                  title="Eliminar indicador de este grado"
+                                  className="p-2 sm:p-1 text-slate-400 hover:text-red-600 cursor-pointer"
+                                >
+                                  <Trash2 className="w-4 h-4 sm:w-3.5 sm:h-3.5" />
+                                </button>
+                              </div>
+                            </div>
+
+                            <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
+                              <label className="sm:col-span-4 space-y-1">
+                                <span className="block text-[11px] font-medium text-slate-600">
+                                  Área (Indicador #{origIdx + 1})
+                                </span>
+                                <input
+                                  type="text"
+                                  list={activeExtraMateria ? undefined : 'areas-indicadores-list'}
+                                  readOnly={Boolean(activeExtraMateria)}
+                                  value={activeExtraMateria ?? currentArea}
+                                  onChange={(e) => {
+                                    if (!activeExtraMateria) {
+                                      handleStageIndicatorEdit(item, {
+                                        area: e.target.value,
+                                      });
+                                    }
+                                  }}
+                                  className={`w-full px-2.5 py-1.5 text-xs font-semibold border border-slate-200 rounded-md focus:outline-none ${
+                                    activeExtraMateria
+                                      ? 'bg-slate-100 text-slate-600 cursor-default'
+                                      : 'bg-slate-50 focus:border-blue-600'
+                                  }`}
+                                />
+                              </label>
+
+                              <label className="sm:col-span-8 space-y-1">
+                                <span className="block text-[11px] font-medium text-slate-600">
+                                  Descripción del indicador #{origIdx + 1}
+                                </span>
+                                <AutoGrowTextarea
+                                  disallowLineBreaks
+                                  value={currentDesc}
+                                  onValueChange={(val) =>
+                                    handleStageIndicatorEdit(item, {
+                                      descripcion: val,
+                                    })
+                                  }
+                                  className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-200 rounded-md focus:outline-none focus:border-blue-600"
+                                />
+                              </label>
+                            </div>
+
+                            {isAssignExpanded && (
+                              <div className="p-3 rounded-lg bg-indigo-50/40 border border-indigo-200 space-y-2.5">
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                  <div>
+                                    <span className="block text-xs font-bold text-indigo-950">
+                                      Estudiantes asignados a este indicador
+                                    </span>
+                                    <span className="block text-[11px] text-slate-600">
+                                      Elige si aplica a todo {activeBankGrado}, a 1 alumno o a varios.
+                                    </span>
+                                  </div>
+                                  <div className="inline-flex rounded-lg border border-indigo-200 bg-white p-0.5">
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        handleStageIndicatorEdit(item, {
+                                          estudianteIds: undefined,
+                                        })
+                                      }
+                                      className={`px-2.5 py-1 text-[11px] font-semibold rounded-md transition-colors cursor-pointer ${
+                                        !Array.isArray(currentEstudianteIds)
+                                          ? 'bg-indigo-700 text-white'
+                                          : 'text-slate-600 hover:text-slate-900'
+                                      }`}
+                                    >
+                                      Todo el grado
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        const fallbackId =
+                                          validSelectedInGrade[0] ??
+                                          activeBankStudents[0]?.id;
+                                        handleStageIndicatorEdit(item, {
+                                          estudianteIds: fallbackId ? [fallbackId] : [],
+                                        });
+                                      }}
+                                      className={`px-2.5 py-1 text-[11px] font-semibold rounded-md transition-colors cursor-pointer ${
+                                        Array.isArray(currentEstudianteIds) &&
+                                        validSelectedInGrade.length === 1
+                                          ? 'bg-indigo-700 text-white'
+                                          : 'text-slate-600 hover:text-slate-900'
+                                      }`}
+                                    >
+                                      Solo 1 alumno
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        if (!Array.isArray(currentEstudianteIds)) {
+                                          handleStageIndicatorEdit(item, {
+                                            estudianteIds: [],
+                                          });
+                                        }
+                                      }}
+                                      className={`px-2.5 py-1 text-[11px] font-semibold rounded-md transition-colors cursor-pointer ${
+                                        Array.isArray(currentEstudianteIds) &&
+                                        validSelectedInGrade.length !== 1
+                                          ? 'bg-indigo-700 text-white'
+                                          : 'text-slate-600 hover:text-slate-900'
+                                      }`}
+                                    >
+                                      Varios alumnos
+                                    </button>
+                                  </div>
+                                </div>
+
+                                {Array.isArray(currentEstudianteIds) && (
+                                  <div className="space-y-2 pt-2 border-t border-indigo-200/70">
+                                    {activeBankStudents.length === 0 ? (
+                                      <p className="text-[11px] text-slate-600">
+                                        No hay estudiantes registrados actualmente en {activeBankGrado}.
+                                      </p>
+                                    ) : (
+                                      <>
+                                        <div className="flex flex-wrap items-center gap-2">
+                                          <span className="text-[11px] font-semibold text-indigo-950">
+                                            Selección rápida (1 alumno):
+                                          </span>
+                                          <select
+                                            aria-label="Seleccionar un alumno para el indicador"
+                                            value={
+                                              validSelectedInGrade.length === 1
+                                                ? validSelectedInGrade[0]
+                                                : ''
+                                            }
+                                            onChange={(e) => {
+                                              if (!e.target.value) return;
+                                              handleStageIndicatorEdit(item, {
+                                                estudianteIds: [e.target.value],
+                                              });
+                                            }}
+                                            className="flex-1 min-w-[200px] max-w-sm px-2.5 py-1 text-xs font-medium bg-white border border-indigo-200 rounded-md text-slate-800 focus:outline-none focus:border-indigo-600 cursor-pointer"
+                                          >
+                                            <option value="">
+                                              — Elegir un alumno —
+                                            </option>
+                                            {activeBankStudents.map((st) => (
+                                              <option key={st.id} value={st.id}>
+                                                {st.nombres} {st.apellidos}
+                                              </option>
+                                            ))}
+                                          </select>
+                                        </div>
+
+                                        <div className="flex flex-wrap items-center justify-between gap-2">
+                                          <div className="relative flex-1 min-w-[180px]">
+                                            <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                                            <input
+                                              type="text"
+                                              value={assignIndStudentSearch}
+                                              onChange={(e) =>
+                                                setAssignIndStudentSearch(e.target.value)
+                                              }
+                                              placeholder="Buscar estudiante para marcar varios..."
+                                              className="w-full pl-8 pr-2.5 py-1 text-xs bg-white border border-slate-200 rounded-md focus:outline-none focus:border-indigo-600"
+                                            />
+                                          </div>
+                                          <div className="flex items-center gap-1.5">
+                                            <span className="text-[11px] font-semibold text-indigo-900 tabular-nums">
+                                              {validSelectedInGrade.length} de{' '}
+                                              {activeBankStudents.length}
+                                            </span>
+                                            <button
+                                              type="button"
+                                              onClick={() =>
+                                                handleStageIndicatorEdit(item, {
+                                                  estudianteIds: activeBankStudents.map(
+                                                    (s) => s.id
+                                                  ),
+                                                })
+                                              }
+                                              className="px-2 py-0.5 text-[11px] font-medium bg-white hover:bg-slate-100 text-indigo-800 border border-indigo-200 rounded cursor-pointer"
+                                            >
+                                              Todos
+                                            </button>
+                                            <button
+                                              type="button"
+                                              onClick={() =>
+                                                handleStageIndicatorEdit(item, {
+                                                  estudianteIds: [],
+                                                })
+                                              }
+                                              className="px-2 py-0.5 text-[11px] font-medium bg-white hover:bg-slate-100 text-slate-600 border border-slate-200 rounded cursor-pointer"
+                                            >
+                                              Ninguno
+                                            </button>
+                                          </div>
+                                        </div>
+
+                                        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-1.5 max-h-40 overflow-y-auto pr-1">
+                                          {activeBankStudents
+                                            .filter((st) => {
+                                              const q = assignIndStudentSearch
+                                                .trim()
+                                                .toLowerCase();
+                                              if (!q) return true;
+                                              return `${st.nombres} ${st.apellidos} ${st.cedulaEscolar}`
+                                                .toLowerCase()
+                                                .includes(q);
+                                            })
+                                            .map((st) => {
+                                              const checked =
+                                                validSelectedInGrade.includes(st.id);
+                                              return (
+                                                <label
+                                                  key={st.id}
+                                                  className={`flex items-center gap-2 px-2.5 py-1.5 text-xs rounded-md border cursor-pointer transition-colors ${
+                                                    checked
+                                                      ? 'bg-white border-indigo-500 text-indigo-950 font-medium'
+                                                      : 'bg-white/80 border-slate-200 text-slate-600 hover:border-slate-300'
+                                                  }`}
+                                                >
+                                                  <input
+                                                    type="checkbox"
+                                                    checked={checked}
+                                                    onChange={() => {
+                                                      const nextIds = checked
+                                                        ? validSelectedInGrade.filter(
+                                                            (id) => id !== st.id
+                                                          )
+                                                        : [
+                                                            ...validSelectedInGrade,
+                                                            st.id,
+                                                          ];
+                                                      handleStageIndicatorEdit(item, {
+                                                        estudianteIds: nextIds,
+                                                      });
+                                                    }}
+                                                    className="w-3.5 h-3.5 rounded border-slate-300 text-indigo-700 focus:ring-indigo-500 shrink-0 cursor-pointer"
+                                                  />
+                                                  <span className="truncate">
+                                                    {st.nombres} {st.apellidos}
+                                                  </span>
+                                                </label>
+                                              );
+                                            })}
+                                        </div>
+                                      </>
+                                    )}
+                                  </div>
+                                )}
+
+                                <div className="flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-indigo-200/70">
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      handleDiscardIndicatorEdit(item.id);
+                                      setExpandedAssignIndId(null);
+                                    }}
+                                    className="px-2.5 py-1 text-[11px] font-medium text-slate-600 hover:text-slate-900 bg-white border border-slate-200 rounded-md cursor-pointer"
+                                  >
+                                    Cerrar
+                                  </button>
+                                  {isDirty && (
+                                    <button
+                                      type="button"
+                                      disabled={isSavingThis || !currentDesc.trim()}
+                                      onClick={async () => {
+                                        await handleCommitIndicatorEdit(item);
+                                        setExpandedAssignIndId(null);
+                                      }}
+                                      className="inline-flex items-center gap-1 px-3 py-1 text-[11px] font-semibold text-white bg-indigo-700 hover:bg-indigo-800 rounded-md cursor-pointer disabled:opacity-50"
+                                    >
+                                      <Save className="w-3 h-3" />
+                                      <span>
+                                        {isSavingThis ? 'Guardando...' : 'Guardar asignación'}
+                                      </span>
+                                    </button>
                                   )}
                                 </div>
+                              </div>
+                            )}
+
+                            <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span className="text-[11px] font-medium text-slate-600">
+                                  Viñeta al marcar literal:
+                                </span>
+                                <IndicadorVinetaSelector
+                                  size="sm"
+                                  value={currentVineta}
+                                  onChange={(vineta) => {
+                                    if (isDirty) {
+                                      handleStageIndicatorEdit(item, { vineta });
+                                    } else {
+                                      void handleCommitIndicatorEdit(item, { vineta });
+                                    }
+                                  }}
+                                  ariaLabel={`Viñeta del indicador ${origIdx + 1}`}
+                                />
+                              </div>
+
+                              {scopeInfo.namesPreview && (
+                                <span className="text-[11px] text-slate-500 truncate max-w-md">
+                                  Alumnos: {scopeInfo.namesPreview}
+                                </span>
+                              )}
+
+                              {rowFeedback?.type === 'error' && (
+                                <span className="text-[11px] font-medium text-red-700">
+                                  {rowFeedback.text}
+                                </span>
                               )}
                             </div>
-                          )}
-
-                          <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100">
-                            <div className="flex flex-wrap items-center gap-2">
-                              <span className="text-[11px] font-medium text-slate-600">
-                                Viñeta al marcar literal:
-                              </span>
-                              <IndicadorVinetaSelector
-                                size="sm"
-                                value={currentVineta}
-                                onChange={(vineta) => {
-                                  if (isDirty) {
-                                    handleStageIndicatorEdit(item, { vineta });
-                                  } else {
-                                    void handleCommitIndicatorEdit(item, { vineta });
-                                  }
-                                }}
-                                ariaLabel={`Viñeta del indicador ${origIdx + 1}`}
-                              />
-                            </div>
-
-                            {scopeInfo.namesPreview && (
-                              <span className="text-[11px] text-slate-500 truncate max-w-md">
-                                Alumnos: {scopeInfo.namesPreview}
-                              </span>
-                            )}
-
-                            {rowFeedback?.type === 'error' && (
-                              <span className="text-[11px] font-medium text-red-700">
-                                {rowFeedback.text}
-                              </span>
-                            )}
                           </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                );
-              })()}
-            </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
           </div>
         </div>
       ) : isAdmin && activeSection === 'plantel_maestras' ? (
@@ -4063,7 +4795,7 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
                 <div className="flex flex-wrap items-start justify-between gap-3">
                   <div>
                     <h2 className="text-sm font-bold text-slate-900 flex items-center gap-2">
-                      <Sparkles className="w-4 h-4 text-indigo-700 shrink-0" />
+                      <Users className="w-4 h-4 text-indigo-700 shrink-0" />
                       <span>
                         Profesores de Extraacadémicas (Robótica, Inglés y Música)
                       </span>
@@ -4796,7 +5528,16 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
                       </div>
                       <div className="text-[11px] text-slate-400 mt-0.5 flex items-center justify-between gap-2 tabular-nums">
                         <span className="truncate">{est.representante}</span>
-                        <span className="shrink-0">{bol?.indicadores.length ?? 0} ind.</span>
+                        <span className="shrink-0">
+                          {(bol?.indicadores.length ?? 0) +
+                            getExtraacademicaIndicadoresForStudent(
+                              est.id,
+                              est.grado,
+                              extraIndicadoresBanco,
+                              extraEvaluaciones
+                            ).length}{' '}
+                          ind.
+                        </span>
                       </div>
                     </button>
                   );
@@ -5132,332 +5873,843 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
                   </section>
 
                   {/* 2. Evaluación de indicadores agregados (solo marcar el literal con botones check) */}
-                  <section className="bg-white border border-slate-200 rounded-xl p-4 space-y-3.5">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div>
-                        <h3 className="text-xs font-bold text-slate-800">
-                          2. Evaluación de indicadores ({selectedBoleta.indicadores.length})
-                        </h3>
-                        <p className="text-[11px] text-slate-500">
-                          Marca el literal que corresponde a este estudiante en cada indicador.
-                        </p>
-                      </div>
+                  {(() => {
+                    const totalExtraApplicableCount =
+                      selectedStudentExtraAreas.reduce(
+                        (sum, area) => sum + area.applicable.length,
+                        0
+                      );
+                    const totalIndicadoresCount =
+                      selectedBoleta.indicadores.length + totalExtraApplicableCount;
+                    const canAdminEditExtra = Boolean(
+                      isAdmin && onUpdateExtraEvaluacion
+                    );
+                    const hasCustomStudentOrder = Boolean(
+                      indicadoresOrdenPorEstudiante[selectedStudent.id]?.length
+                    );
 
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setQuickStudentIndOpen((prev) => !prev);
-                            if (!quickIndStudentIds.includes(selectedStudent.id)) {
-                              setQuickIndStudentIds([selectedStudent.id]);
-                            }
-                            setQuickIndFeedback(null);
-                          }}
-                          className={`flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold rounded-md border whitespace-nowrap cursor-pointer transition-colors ${
-                            quickStudentIndOpen
-                              ? 'bg-indigo-700 text-white border-indigo-700'
-                              : 'text-indigo-800 bg-indigo-50 hover:bg-indigo-100 border-indigo-200'
-                          }`}
-                        >
-                          <Plus className="w-3.5 h-3.5" />
-                          <span>Para este alumno</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            if (isAdmin || isMultiGradeTeacher) {
-                              handleSelectBankGrade(selectedStudent.grado, true);
-                            } else {
-                              setActiveSection('indicadores');
-                            }
-                          }}
-                          className="flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-blue-800 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-md whitespace-nowrap cursor-pointer"
-                        >
-                          <ListChecks className="w-3.5 h-3.5" />
-                          <span>Gestionar indicadores</span>
-                        </button>
-                      </div>
-                    </div>
-
-                    {quickStudentIndOpen && (() => {
-                      const gradePeers = estudiantes
-                        .filter((st) => st.grado === selectedStudent.grado)
-                        .sort(compareEstudiantesByGradoAndName);
-                      return (
-                        <form
-                          onSubmit={handleQuickAddIndicatorForSelectedStudent}
-                          className="p-3.5 rounded-xl bg-indigo-50/50 border border-indigo-200 space-y-3"
-                        >
-                          <div className="flex flex-wrap items-center justify-between gap-2">
-                            <div>
-                              <h4 className="text-xs font-bold text-indigo-950">
-                                Registrar indicador específico en {selectedStudent.grado}
-                              </h4>
-                              <p className="text-[11px] text-slate-600">
-                                Se asignará únicamente a{' '}
-                                <strong>
-                                  {selectedStudent.nombres} {selectedStudent.apellidos}
-                                </strong>
-                                {quickIndStudentIds.length > 1
-                                  ? ` y ${quickIndStudentIds.length - 1} compañero(s) más`
-                                  : ''}
-                                .
-                              </p>
+                    return (
+                      <section className="bg-white border border-slate-200 rounded-xl p-4 space-y-3.5">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div>
+                            <div className="flex flex-wrap items-center gap-2">
+                              <h3 className="text-xs font-bold text-slate-800">
+                                2. Evaluación de indicadores ({totalIndicadoresCount})
+                              </h3>
+                              {hasCustomStudentOrder && (
+                                <span className="px-2 py-0.5 text-[10px] font-semibold text-blue-800 bg-blue-50 border border-blue-200 rounded">
+                                  Orden personalizado
+                                </span>
+                              )}
                             </div>
-                            <button
-                              type="button"
-                              onClick={() => setQuickStudentIndOpen(false)}
-                              aria-label="Cerrar formulario rápido"
-                              className="p-1 text-slate-400 hover:text-slate-700 rounded cursor-pointer"
-                            >
-                              <X className="w-4 h-4" />
-                            </button>
+                            <p className="text-[11px] text-slate-500">
+                              {totalIndicadoresCount > 1
+                                ? 'Marca el literal que corresponde a este estudiante. Arrastra desde el icono lateral o usa las flechas para ordenar los indicadores de esta boleta.'
+                                : 'Marca el literal que corresponde a este estudiante en cada indicador.'}
+                            </p>
                           </div>
 
-                          <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
-                            <label className="sm:col-span-4 space-y-1">
-                              <span className="block text-[11px] font-semibold text-slate-700">
-                                Área
-                              </span>
-                              <input
-                                type="text"
-                                list="areas-indicadores-list"
-                                value={quickIndArea}
-                                onChange={(e) => setQuickIndArea(e.target.value)}
-                                placeholder="Ej. Lenguaje"
-                                className="w-full px-2.5 py-1.5 text-xs font-medium bg-white border border-slate-200 rounded-md focus:outline-none focus:border-indigo-600"
-                              />
-                            </label>
-                            <label className="sm:col-span-8 space-y-1">
-                              <span className="block text-[11px] font-semibold text-slate-700">
-                                Descripción del indicador
-                              </span>
-                              <AutoGrowTextarea
-                                disallowLineBreaks
-                                value={quickIndDesc}
-                                onValueChange={(val) => {
-                                  setQuickIndDesc(val);
-                                  if (quickIndFeedback) setQuickIndFeedback(null);
-                                }}
-                                placeholder={`Ej. Indicador personalizado para ${selectedStudent.nombres}...`}
-                                className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-200 rounded-md focus:outline-none focus:border-indigo-600"
-                              />
-                            </label>
-                          </div>
-
-                          {gradePeers.length > 1 && (
-                            <div className="space-y-2">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {hasCustomStudentOrder && onSaveStudentIndicatorsOrder && (
                               <button
                                 type="button"
                                 onClick={() =>
-                                  setQuickIndPickerExpanded((prev) => !prev)
+                                  void onSaveStudentIndicatorsOrder(
+                                    selectedStudent.id,
+                                    null
+                                  )
                                 }
-                                className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-indigo-800 hover:underline cursor-pointer"
+                                title="Volver a usar el orden general configurado para el grado"
+                                className="flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-slate-50 hover:bg-slate-100 border border-slate-200 rounded-md whitespace-nowrap cursor-pointer"
                               >
-                                <UserCheck className="w-3.5 h-3.5" />
-                                <span>
-                                  {quickIndPickerExpanded
-                                    ? 'Ocultar selección de compañeros'
-                                    : `Incluir también a otros alumnos de ${selectedStudent.grado} (${quickIndStudentIds.length} seleccionado(s))`}
-                                </span>
+                                <RefreshCw className="w-3.5 h-3.5" />
+                                <span>Usar orden del grado</span>
                               </button>
-
-                              {quickIndPickerExpanded && (
-                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 max-h-36 overflow-y-auto pr-1">
-                                  {gradePeers.map((peer) => {
-                                    const checked = quickIndStudentIds.includes(
-                                      peer.id
-                                    );
-                                    const isCurrent = peer.id === selectedStudent.id;
-                                    return (
-                                      <label
-                                        key={peer.id}
-                                        className={`flex items-center gap-2 px-2 py-1 text-xs rounded-md border cursor-pointer ${
-                                          checked
-                                            ? 'bg-white border-indigo-500 text-indigo-950 font-medium'
-                                            : 'bg-white/75 border-slate-200 text-slate-600'
-                                        }`}
-                                      >
-                                        <input
-                                          type="checkbox"
-                                          checked={checked}
-                                          onChange={() => {
-                                            setQuickIndStudentIds((prev) => {
-                                              if (prev.includes(peer.id)) {
-                                                if (prev.length === 1) return prev;
-                                                return prev.filter(
-                                                  (id) => id !== peer.id
-                                                );
-                                              }
-                                              return [...prev, peer.id];
-                                            });
-                                          }}
-                                          className="w-3.5 h-3.5 rounded border-slate-300 text-indigo-700 shrink-0 cursor-pointer"
-                                        />
-                                        <span className="truncate">
-                                          {peer.nombres} {peer.apellidos}
-                                          {isCurrent ? ' (Actual)' : ''}
-                                        </span>
-                                      </label>
-                                    );
-                                  })}
-                                </div>
-                              )}
-                            </div>
-                          )}
-
-                          <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-                            <IndicadorVinetaSelector
-                              size="sm"
-                              value={quickIndVineta}
-                              onChange={setQuickIndVineta}
-                              ariaLabel="Viñeta para el indicador del estudiante"
-                            />
+                            )}
                             <button
-                              type="submit"
-                              disabled={
-                                !quickIndDesc.trim() ||
-                                quickIndStudentIds.length === 0
-                              }
-                              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-indigo-700 hover:bg-indigo-800 disabled:opacity-45 rounded-lg cursor-pointer"
+                              type="button"
+                              onClick={() => {
+                                setQuickStudentIndOpen((prev) => !prev);
+                                if (!quickIndStudentIds.includes(selectedStudent.id)) {
+                                  setQuickIndStudentIds([selectedStudent.id]);
+                                }
+                                setQuickIndFeedback(null);
+                              }}
+                              className={`flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md border whitespace-nowrap cursor-pointer transition-colors ${
+                                quickStudentIndOpen
+                                  ? 'bg-indigo-700 text-white border-indigo-700'
+                                  : 'text-indigo-800 bg-indigo-50 hover:bg-indigo-100 border-indigo-200'
+                              }`}
                             >
                               <Plus className="w-3.5 h-3.5" />
                               <span>
-                                {quickIndStudentIds.length === 1
-                                  ? 'Guardar solo para este alumno'
-                                  : `Guardar para ${quickIndStudentIds.length} alumnos`}
+                                Agregar indicador solo para {selectedStudent.nombres.split(' ')[0] || 'este alumno'}
                               </span>
                             </button>
-                          </div>
-
-                          {quickIndFeedback && (
-                            <div className="flex items-center gap-2 p-2 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-900 text-xs font-medium">
-                              <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-                              <span>{quickIndFeedback}</span>
-                            </div>
-                          )}
-                        </form>
-                      );
-                    })()}
-
-                    {selectedBoleta.indicadores.length === 0 ? (
-                      <div className="p-5 border border-dashed border-slate-200 rounded-lg text-center space-y-2">
-                        <p className="text-xs text-slate-500">
-                          No hay indicadores asignados a este estudiante en {selectedStudent.grado}.
-                        </p>
-                        <div className="flex flex-wrap items-center justify-center gap-2">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setQuickStudentIndOpen(true);
-                              setQuickIndStudentIds([selectedStudent.id]);
-                            }}
-                            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-indigo-700 hover:bg-indigo-800 rounded-md cursor-pointer"
-                          >
-                            <Plus className="w-3.5 h-3.5" />
-                            <span>Crear para este alumno</span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              if (isAdmin || isMultiGradeTeacher) {
-                                handleSelectBankGrade(selectedStudent.grado, true);
-                              } else {
-                                setActiveSection('indicadores');
-                              }
-                            }}
-                            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-blue-800 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-md cursor-pointer"
-                          >
-                            <ListChecks className="w-3.5 h-3.5" />
-                            <span>Ir al banco de indicadores</span>
-                          </button>
-                        </div>
-                      </div>
-                    ) : (
-                      <div className="space-y-3">
-                        {selectedBoleta.indicadores.map((ind, idx) => {
-                          const bankMatch = (
-                            gradeIndicatorsBank[selectedStudent.grado] ?? []
-                          ).find((b) => b.id === ind.id);
-                          const isSpecific = Array.isArray(bankMatch?.estudianteIds);
-                          const specificCount = isSpecific
-                            ? bankMatch!.estudianteIds!.length
-                            : 0;
-                          return (
-                            <div
-                              key={ind.id}
-                              className="p-3.5 border border-slate-200 rounded-xl space-y-3 bg-white"
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (isAdmin || isMultiGradeTeacher) {
+                                  handleSelectBankGrade(selectedStudent.grado, true);
+                                } else {
+                                  setActiveSection('indicadores');
+                                }
+                              }}
+                              className="flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-blue-800 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-md whitespace-nowrap cursor-pointer"
                             >
-                              <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-100">
-                                <div className="flex flex-wrap items-center gap-2 min-w-0">
-                                  <span className="text-xs font-bold text-slate-900 tabular-nums shrink-0">
-                                    Indicador #{idx + 1}
+                              <ListChecks className="w-3.5 h-3.5" />
+                              <span>Indicadores del grado</span>
+                            </button>
+                          </div>
+                        </div>
+
+                        {quickStudentIndOpen && (() => {
+                          const gradePeers = estudiantes
+                            .filter((st) => st.grado === selectedStudent.grado)
+                            .sort(compareEstudiantesByGradoAndName);
+                          const firstName =
+                            selectedStudent.nombres.split(' ')[0] ||
+                            selectedStudent.nombres;
+                          const otherSpecificInGrade = (
+                            gradeIndicatorsBank[selectedStudent.grado] ?? []
+                          ).filter(
+                            (item) =>
+                              Array.isArray(item.estudianteIds) &&
+                              !item.estudianteIds.includes(selectedStudent.id)
+                          );
+
+                          return (
+                            <div className="p-3.5 rounded-xl bg-indigo-50/40 border border-indigo-200 space-y-3">
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <span className="text-xs font-bold text-indigo-950">
+                                    Nuevo indicador para {selectedStudent.nombres}{' '}
+                                    {selectedStudent.apellidos}
                                   </span>
-                                  <span className="text-[11px] font-medium text-slate-500">
-                                    · Área: {ind.area || 'General'}
-                                  </span>
-                                  {isSpecific && (
-                                    <span className="inline-flex items-center gap-1 px-1.5 py-0.5 text-[10px] font-semibold text-indigo-800 bg-indigo-50 border border-indigo-200 rounded">
-                                      <UserCheck className="w-3 h-3 shrink-0" />
-                                      <span>
-                                        {specificCount === 1
-                                          ? 'Solo este alumno'
-                                          : `Específico (${specificCount} alumnos)`}
-                                      </span>
-                                    </span>
+                                  {otherSpecificInGrade.length > 0 && (
+                                    <div className="inline-flex rounded-md border border-indigo-200 bg-white p-0.5">
+                                      <button
+                                        type="button"
+                                        onClick={() => setQuickIndTab('create')}
+                                        className={`px-2 py-0.5 text-[11px] font-semibold rounded cursor-pointer ${
+                                          quickIndTab === 'create'
+                                            ? 'bg-indigo-700 text-white'
+                                            : 'text-slate-600 hover:text-slate-900'
+                                        }`}
+                                      >
+                                        Escribir nuevo
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => setQuickIndTab('existing')}
+                                        className={`px-2 py-0.5 text-[11px] font-semibold rounded cursor-pointer ${
+                                          quickIndTab === 'existing'
+                                            ? 'bg-indigo-700 text-white'
+                                            : 'text-slate-600 hover:text-slate-900'
+                                        }`}
+                                      >
+                                        Ya creados en el grado ({otherSpecificInGrade.length})
+                                      </button>
+                                    </div>
                                   )}
                                 </div>
-                                <div className="flex items-center gap-2">
-                                  {bankMatch && (
-                                    <button
-                                      type="button"
-                                      onClick={() => {
-                                        if (isAdmin || isMultiGradeTeacher) {
-                                          handleSelectBankGrade(
-                                            selectedStudent.grado,
-                                            true
-                                          );
-                                        } else {
-                                          setActiveSection('indicadores');
-                                        }
-                                        setBankScopeFilter('all');
-                                        setExpandedAssignIndId(ind.id);
-                                      }}
-                                      className="text-[11px] font-medium text-slate-500 hover:text-indigo-700 hover:underline cursor-pointer"
-                                    >
-                                      Editar asignación
-                                    </button>
-                                  )}
-                                  <span
-                                    className={`text-[11px] font-semibold ${
-                                      ind.nivel ? 'text-blue-800' : 'text-amber-700'
-                                    }`}
-                                  >
-                                    {ind.nivel
-                                      ? `Literal: ${ind.nivel}`
-                                      : 'Pendiente por marcar'}
-                                  </span>
-                                </div>
+                                <button
+                                  type="button"
+                                  onClick={() => setQuickStudentIndOpen(false)}
+                                  aria-label="Cerrar formulario rápido"
+                                  className="p-1 text-slate-400 hover:text-slate-700 rounded cursor-pointer"
+                                >
+                                  <X className="w-4 h-4" />
+                                </button>
                               </div>
 
-                              <p className="text-xs text-slate-800 leading-relaxed">
-                                {ind.descripcion}
-                              </p>
+                              {quickIndTab === 'existing' &&
+                              otherSpecificInGrade.length > 0 ? (
+                                <div className="space-y-1.5 max-h-56 overflow-y-auto pr-1">
+                                  {otherSpecificInGrade.map((existingInd) => (
+                                    <div
+                                      key={existingInd.id}
+                                      className="flex items-center justify-between gap-2 px-3 py-2 bg-white border border-slate-200 rounded-lg"
+                                    >
+                                      <div className="min-w-0">
+                                        <span className="block text-[10px] font-semibold text-slate-500">
+                                          {existingInd.area || 'General'}
+                                        </span>
+                                        <p className="text-xs text-slate-800 leading-snug">
+                                          {existingInd.descripcion}
+                                        </p>
+                                      </div>
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          void handleQuickIncludeExistingIndicator(
+                                            existingInd
+                                          )
+                                        }
+                                        className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-white bg-indigo-700 hover:bg-indigo-800 rounded-md shrink-0 cursor-pointer"
+                                      >
+                                        <Plus className="w-3 h-3" />
+                                        <span>Incluir</span>
+                                      </button>
+                                    </div>
+                                  ))}
+                                </div>
+                              ) : (
+                                <form
+                                  onSubmit={handleQuickAddIndicatorForSelectedStudent}
+                                  className="space-y-2.5"
+                                >
+                                  <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
+                                    <label className="sm:col-span-4 space-y-1">
+                                      <span className="block text-[11px] font-semibold text-slate-700">
+                                        Área
+                                      </span>
+                                      <input
+                                        type="text"
+                                        list="areas-indicadores-list"
+                                        value={quickIndArea}
+                                        onChange={(e) => setQuickIndArea(e.target.value)}
+                                        placeholder="Ej. Lenguaje"
+                                        className="w-full px-2.5 py-1.5 text-xs font-medium bg-white border border-slate-200 rounded-md focus:outline-none focus:border-indigo-600"
+                                      />
+                                    </label>
+                                    <label className="sm:col-span-8 space-y-1">
+                                      <span className="block text-[11px] font-semibold text-slate-700">
+                                        Descripción del indicador
+                                      </span>
+                                      <AutoGrowTextarea
+                                        disallowLineBreaks
+                                        value={quickIndDesc}
+                                        onValueChange={(val) => {
+                                          setQuickIndDesc(val);
+                                          if (quickIndFeedback) setQuickIndFeedback(null);
+                                        }}
+                                        placeholder={`Escribe el indicador para ${firstName}...`}
+                                        className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-200 rounded-md focus:outline-none focus:border-indigo-600"
+                                      />
+                                    </label>
+                                  </div>
 
-                              <LiteralCheckGroup
-                                label={`Marcar literal para Indicador #${idx + 1}:`}
-                                value={ind.nivel}
-                                vineta={ind.vineta}
-                                onChange={(nivel) =>
-                                  handleUpdateStudentIndicatorNivel(ind.id, nivel)
-                                }
-                              />
+                                  <div className="flex flex-wrap items-center justify-between gap-2">
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setQuickIndOptionsOpen((prev) => !prev)
+                                      }
+                                      className="text-[11px] font-medium text-indigo-800 hover:underline cursor-pointer"
+                                    >
+                                      {quickIndOptionsOpen
+                                        ? 'Ocultar opciones extra'
+                                        : `Opciones (viñeta${gradePeers.length > 1 ? ' o incluir compañeros' : ''})`}
+                                    </button>
+
+                                    <button
+                                      type="submit"
+                                      disabled={
+                                        !quickIndDesc.trim() ||
+                                        quickIndStudentIds.length === 0
+                                      }
+                                      className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold text-white bg-indigo-700 hover:bg-indigo-800 disabled:opacity-45 rounded-lg cursor-pointer"
+                                    >
+                                      <Plus className="w-3.5 h-3.5" />
+                                      <span>
+                                        {quickIndStudentIds.length === 1
+                                          ? `Agregar indicador solo para ${firstName}`
+                                          : `Agregar a ${quickIndStudentIds.length} alumnos`}
+                                      </span>
+                                    </button>
+                                  </div>
+
+                                  {quickIndOptionsOpen && (
+                                    <div className="pt-2 border-t border-indigo-200/70 space-y-2.5">
+                                      <div className="flex flex-wrap items-center gap-2">
+                                        <span className="text-[11px] font-medium text-slate-600">
+                                          Viñeta:
+                                        </span>
+                                        <IndicadorVinetaSelector
+                                          size="sm"
+                                          value={quickIndVineta}
+                                          onChange={setQuickIndVineta}
+                                          ariaLabel="Viñeta para el indicador del estudiante"
+                                        />
+                                      </div>
+
+                                      {gradePeers.length > 1 && (
+                                        <div className="space-y-1.5">
+                                          <button
+                                            type="button"
+                                            onClick={() =>
+                                              setQuickIndPickerExpanded((prev) => !prev)
+                                            }
+                                            className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-indigo-800 hover:underline cursor-pointer"
+                                          >
+                                            <UserCheck className="w-3.5 h-3.5" />
+                                            <span>
+                                              {quickIndPickerExpanded
+                                                ? 'Ocultar compañeros'
+                                                : `Compartir también con compañeros (${quickIndStudentIds.length} seleccionado(s))`}
+                                            </span>
+                                          </button>
+
+                                          {quickIndPickerExpanded && (
+                                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 max-h-36 overflow-y-auto pr-1">
+                                              {gradePeers.map((peer) => {
+                                                const checked = quickIndStudentIds.includes(
+                                                  peer.id
+                                                );
+                                                const isCurrent =
+                                                  peer.id === selectedStudent.id;
+                                                return (
+                                                  <label
+                                                    key={peer.id}
+                                                    className={`flex items-center gap-2 px-2 py-1 text-xs rounded-md border cursor-pointer ${
+                                                      checked
+                                                        ? 'bg-white border-indigo-500 text-indigo-950 font-medium'
+                                                        : 'bg-white/75 border-slate-200 text-slate-600'
+                                                    }`}
+                                                  >
+                                                    <input
+                                                      type="checkbox"
+                                                      checked={checked}
+                                                      onChange={() => {
+                                                        setQuickIndStudentIds((prev) => {
+                                                          if (prev.includes(peer.id)) {
+                                                            if (prev.length === 1) return prev;
+                                                            return prev.filter(
+                                                              (id) => id !== peer.id
+                                                            );
+                                                          }
+                                                          return [...prev, peer.id];
+                                                        });
+                                                      }}
+                                                      className="w-3.5 h-3.5 rounded border-slate-300 text-indigo-700 shrink-0 cursor-pointer"
+                                                    />
+                                                    <span className="truncate">
+                                                      {peer.nombres} {peer.apellidos}
+                                                      {isCurrent ? ' (Actual)' : ''}
+                                                    </span>
+                                                  </label>
+                                                );
+                                              })}
+                                            </div>
+                                          )}
+                                        </div>
+                                      )}
+                                    </div>
+                                  )}
+                                </form>
+                              )}
+
+                              {quickIndFeedback && (
+                                <div className="flex items-center gap-2 p-2 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-900 text-xs font-medium">
+                                  <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                                  <span>{quickIndFeedback}</span>
+                                </div>
+                              )}
                             </div>
                           );
-                        })}
-                      </div>
-                    )}
-                  </section>
+                        })()}
+
+                        {selectedBoleta.indicadores.length === 0 &&
+                        totalExtraApplicableCount === 0 ? (
+                          <div className="p-5 border border-dashed border-slate-200 rounded-lg text-center space-y-2">
+                            <p className="text-xs text-slate-500">
+                              No hay indicadores asignados a este estudiante en {selectedStudent.grado}.
+                            </p>
+                            <div className="flex flex-wrap items-center justify-center gap-2">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setQuickStudentIndOpen(true);
+                                  setQuickIndStudentIds([selectedStudent.id]);
+                                }}
+                                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-indigo-700 hover:bg-indigo-800 rounded-md cursor-pointer"
+                              >
+                                <Plus className="w-3.5 h-3.5" />
+                                <span>
+                                  Agregar indicador solo para {selectedStudent.nombres.split(' ')[0] || 'este alumno'}
+                                </span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  if (isAdmin || isMultiGradeTeacher) {
+                                    handleSelectBankGrade(selectedStudent.grado, true);
+                                  } else {
+                                    setActiveSection('indicadores');
+                                  }
+                                }}
+                                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-blue-800 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-md cursor-pointer"
+                              >
+                                <ListChecks className="w-3.5 h-3.5" />
+                                <span>Ir al banco de indicadores</span>
+                              </button>
+                            </div>
+                          </div>
+                        ) : (() => {
+                          const existingGradeIds = new Set(
+                            selectedBoleta.indicadores.map((i) => i.id)
+                          );
+                          const gradeEvalEntries = selectedBoleta.indicadores.map(
+                            (ind) => ({
+                              kind: 'grade' as const,
+                              id: ind.id,
+                              ind,
+                            })
+                          );
+                          const extraEvalEntries = selectedStudentExtraAreas.flatMap(
+                            ({
+                              materia,
+                              applicable,
+                              areaTeachers,
+                              studentExtraEvals,
+                            }) =>
+                              applicable
+                                .filter((ind) => !existingGradeIds.has(ind.id))
+                                .map((ind) => ({
+                                  kind: 'extra' as const,
+                                  id: ind.id,
+                                  materia,
+                                  areaTeachers,
+                                  studentExtraEvals,
+                                  ind,
+                                }))
+                          );
+                          const effectiveStudentOrderIds =
+                            getEffectiveIndicatorOrderIds(
+                              selectedStudent.grado,
+                              selectedStudent.id,
+                              indicadoresOrdenPorGrado,
+                              indicadoresOrdenPorEstudiante
+                            );
+                          const unifiedEvalEntries = sortByIndicatorOrder(
+                            [...gradeEvalEntries, ...extraEvalEntries],
+                            (entry) => entry.id,
+                            effectiveStudentOrderIds
+                          );
+                          const canReorderEval =
+                            unifiedEvalEntries.length > 1 &&
+                            Boolean(onSaveStudentIndicatorsOrder);
+                          const reorderEvalIndicators = (
+                            fromIdx: number,
+                            toIdx: number
+                          ) => {
+                            if (!onSaveStudentIndicatorsOrder) return;
+                            if (
+                              fromIdx === toIdx ||
+                              fromIdx < 0 ||
+                              toIdx < 0 ||
+                              fromIdx >= unifiedEvalEntries.length ||
+                              toIdx >= unifiedEvalEntries.length
+                            ) {
+                              return;
+                            }
+                            const nextEntries = [...unifiedEvalEntries];
+                            const [moved] = nextEntries.splice(fromIdx, 1);
+                            nextEntries.splice(toIdx, 0, moved);
+                            void onSaveStudentIndicatorsOrder(
+                              selectedStudent.id,
+                              nextEntries.map((item) => item.id)
+                            );
+                          };
+
+                          return (
+                            <div className="space-y-3">
+                              {unifiedEvalEntries.map((entry, idx) => {
+                                const isDropTarget =
+                                  canReorderEval &&
+                                  dragOverEvalIndex === idx &&
+                                  draggingEvalIndex !== idx;
+
+                                if (entry.kind === 'grade') {
+                                  const ind = entry.ind;
+                                  const bankMatch = (
+                                    gradeIndicatorsBank[selectedStudent.grado] ?? []
+                                  ).find((b) => b.id === ind.id);
+                                  const isSpecific = Array.isArray(
+                                    bankMatch?.estudianteIds
+                                  );
+                                  const specificCount = isSpecific
+                                    ? bankMatch!.estudianteIds!.length
+                                    : 0;
+                                  return (
+                                    <div
+                                      key={ind.id}
+                                      draggable={canReorderEval}
+                                      onDragStart={(e) => {
+                                        if (!canReorderEval) return;
+                                        setDraggingEvalIndex(idx);
+                                        e.dataTransfer.effectAllowed = 'move';
+                                        e.dataTransfer.setData(
+                                          'text/plain',
+                                          String(idx)
+                                        );
+                                      }}
+                                      onDragOver={(e) => {
+                                        if (!canReorderEval) return;
+                                        e.preventDefault();
+                                        e.dataTransfer.dropEffect = 'move';
+                                        if (dragOverEvalIndex !== idx) {
+                                          setDragOverEvalIndex(idx);
+                                        }
+                                      }}
+                                      onDrop={(e) => {
+                                        if (!canReorderEval) return;
+                                        e.preventDefault();
+                                        const fromIdx = draggingEvalIndex;
+                                        setDraggingEvalIndex(null);
+                                        setDragOverEvalIndex(null);
+                                        if (fromIdx !== null) {
+                                          reorderEvalIndicators(fromIdx, idx);
+                                        }
+                                      }}
+                                      onDragEnd={() => {
+                                        setDraggingEvalIndex(null);
+                                        setDragOverEvalIndex(null);
+                                      }}
+                                      className={`p-3.5 border rounded-xl space-y-3 transition-all ${
+                                        isDropTarget
+                                          ? 'border-blue-600 bg-blue-50/50'
+                                          : draggingEvalIndex === idx
+                                            ? 'border-slate-300 bg-slate-100 opacity-65'
+                                            : 'border-slate-200 bg-white'
+                                      }`}
+                                    >
+                                      <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-100">
+                                        <div className="flex flex-wrap items-center gap-2 min-w-0">
+                                          {canReorderEval && (
+                                            <span
+                                              title="Arrastrar para reordenar en esta boleta"
+                                              className="shrink-0 p-1 -ml-1 text-slate-400 hover:text-slate-700 cursor-grab active:cursor-grabbing"
+                                            >
+                                              <GripVertical className="w-4 h-4" />
+                                            </span>
+                                          )}
+                                          <span className="text-xs font-bold text-slate-900 tabular-nums shrink-0">
+                                            Indicador #{idx + 1}
+                                          </span>
+                                          <span className="text-[11px] font-medium text-slate-500">
+                                            · Área: {ind.area || 'General'}
+                                          </span>
+                                          {isSpecific && (
+                                            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 text-[10px] font-semibold text-indigo-800 bg-indigo-50 border border-indigo-200 rounded">
+                                              <UserCheck className="w-3 h-3 shrink-0" />
+                                              <span>
+                                                {specificCount === 1
+                                                  ? 'Solo este alumno'
+                                                  : `Específico (${specificCount} alumnos)`}
+                                              </span>
+                                            </span>
+                                          )}
+                                        </div>
+                                        <div className="flex flex-wrap items-center gap-2">
+                                          {isSpecific && bankMatch && (
+                                            <button
+                                              type="button"
+                                              onClick={() =>
+                                                void handleQuickRemoveIndicatorFromSelectedStudent(
+                                                  ind.id
+                                                )
+                                              }
+                                              title="Quitar este indicador de la boleta de este alumno"
+                                              className="text-[11px] font-medium text-red-600 hover:text-red-700 hover:underline cursor-pointer"
+                                            >
+                                              Quitar
+                                            </button>
+                                          )}
+                                          {bankMatch && (
+                                            <button
+                                              type="button"
+                                              onClick={() => {
+                                                if (isAdmin || isMultiGradeTeacher) {
+                                                  handleSelectBankGrade(
+                                                    selectedStudent.grado,
+                                                    true
+                                                  );
+                                                } else {
+                                                  setActiveSection('indicadores');
+                                                }
+                                                setBankAreaMode('general');
+                                                setBankScopeFilter('all');
+                                                setExpandedAssignIndId(ind.id);
+                                              }}
+                                              className="text-[11px] font-medium text-slate-500 hover:text-indigo-700 hover:underline cursor-pointer"
+                                            >
+                                              Editar asignación
+                                            </button>
+                                          )}
+                                          <span
+                                            className={`text-[11px] font-semibold ${
+                                              ind.nivel
+                                                ? 'text-blue-800'
+                                                : 'text-amber-700'
+                                            }`}
+                                          >
+                                            {ind.nivel
+                                              ? `Literal: ${ind.nivel}`
+                                              : 'Pendiente por marcar'}
+                                          </span>
+                                          {canReorderEval && (
+                                            <div className="flex items-center gap-0.5 pl-1 border-l border-slate-200">
+                                              <button
+                                                type="button"
+                                                disabled={idx === 0}
+                                                onClick={() =>
+                                                  reorderEvalIndicators(
+                                                    idx,
+                                                    idx - 1
+                                                  )
+                                                }
+                                                title="Subir indicador"
+                                                className="p-1.5 sm:p-1 text-slate-500 hover:text-slate-800 disabled:opacity-30 cursor-pointer disabled:cursor-default"
+                                              >
+                                                <ArrowUp className="w-3.5 h-3.5" />
+                                              </button>
+                                              <button
+                                                type="button"
+                                                disabled={
+                                                  idx ===
+                                                  unifiedEvalEntries.length - 1
+                                                }
+                                                onClick={() =>
+                                                  reorderEvalIndicators(
+                                                    idx,
+                                                    idx + 1
+                                                  )
+                                                }
+                                                title="Bajar indicador"
+                                                className="p-1.5 sm:p-1 text-slate-500 hover:text-slate-800 disabled:opacity-30 cursor-pointer disabled:cursor-default"
+                                              >
+                                                <ArrowDown className="w-3.5 h-3.5" />
+                                              </button>
+                                            </div>
+                                          )}
+                                        </div>
+                                      </div>
+
+                                      <p className="text-xs text-slate-800 leading-relaxed">
+                                        {ind.descripcion}
+                                      </p>
+
+                                      <LiteralCheckGroup
+                                        label={`Marcar literal para Indicador #${idx + 1}:`}
+                                        value={ind.nivel}
+                                        vineta={ind.vineta}
+                                        onChange={(nivel) =>
+                                          handleUpdateStudentIndicatorNivel(
+                                            ind.id,
+                                            nivel
+                                          )
+                                        }
+                                      />
+                                    </div>
+                                  );
+                                }
+
+                                const {
+                                  materia,
+                                  areaTeachers,
+                                  studentExtraEvals,
+                                  ind,
+                                } = entry;
+                                const displayNum = idx + 1;
+                                const nivel = studentExtraEvals[ind.id] ?? '';
+                                const vineta = normalizeIndicadorVineta(ind.vineta);
+                                const isSpecific =
+                                  Array.isArray(ind.estudianteIds) &&
+                                  ind.estudianteIds.length > 0;
+                                const specificCount = isSpecific
+                                  ? ind.estudianteIds!.length
+                                  : 0;
+
+                                return (
+                                  <div
+                                    key={`${materia}_${ind.id}`}
+                                    draggable={canReorderEval}
+                                    onDragStart={(e) => {
+                                      if (!canReorderEval) return;
+                                      setDraggingEvalIndex(idx);
+                                      e.dataTransfer.effectAllowed = 'move';
+                                      e.dataTransfer.setData(
+                                        'text/plain',
+                                        String(idx)
+                                      );
+                                    }}
+                                    onDragOver={(e) => {
+                                      if (!canReorderEval) return;
+                                      e.preventDefault();
+                                      e.dataTransfer.dropEffect = 'move';
+                                      if (dragOverEvalIndex !== idx) {
+                                        setDragOverEvalIndex(idx);
+                                      }
+                                    }}
+                                    onDrop={(e) => {
+                                      if (!canReorderEval) return;
+                                      e.preventDefault();
+                                      const fromIdx = draggingEvalIndex;
+                                      setDraggingEvalIndex(null);
+                                      setDragOverEvalIndex(null);
+                                      if (fromIdx !== null) {
+                                        reorderEvalIndicators(fromIdx, idx);
+                                      }
+                                    }}
+                                    onDragEnd={() => {
+                                      setDraggingEvalIndex(null);
+                                      setDragOverEvalIndex(null);
+                                    }}
+                                    className={`p-3.5 border rounded-xl space-y-3 transition-all ${
+                                      isDropTarget
+                                        ? 'border-blue-600 bg-blue-50/50'
+                                        : draggingEvalIndex === idx
+                                          ? 'border-slate-300 bg-slate-100 opacity-65'
+                                          : 'border-slate-200 bg-slate-50/40'
+                                    }`}
+                                  >
+                                    <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-200/80">
+                                      <div className="flex flex-wrap items-center gap-2 min-w-0">
+                                        {canReorderEval && (
+                                          <span
+                                            title="Arrastrar para reordenar en esta boleta"
+                                            className="shrink-0 p-1 -ml-1 text-slate-400 hover:text-slate-700 cursor-grab active:cursor-grabbing"
+                                          >
+                                            <GripVertical className="w-4 h-4" />
+                                          </span>
+                                        )}
+                                        <span className="text-xs font-bold text-slate-900 tabular-nums shrink-0">
+                                          Indicador #{displayNum}
+                                        </span>
+                                        <span className="text-[11px] font-semibold text-indigo-800">
+                                          · Extraacadémica: {materia}
+                                        </span>
+                                        {areaTeachers.length > 0 && (
+                                          <span className="text-[11px] text-slate-500 truncate">
+                                            (Prof. {areaTeachers.join(', ')})
+                                          </span>
+                                        )}
+                                        {isSpecific && (
+                                          <span className="inline-flex items-center gap-1 px-1.5 py-0.5 text-[10px] font-semibold text-indigo-800 bg-indigo-50 border border-indigo-200 rounded">
+                                            <UserCheck className="w-3 h-3 shrink-0" />
+                                            <span>
+                                              {specificCount === 1
+                                                ? 'Solo este alumno'
+                                                : `Específico (${specificCount} alumnos)`}
+                                            </span>
+                                          </span>
+                                        )}
+                                      </div>
+
+                                      <div className="flex flex-wrap items-center gap-2">
+                                        {canAdminEditExtra && (
+                                          <button
+                                            type="button"
+                                            onClick={() => {
+                                              setBankAreaMode(materia);
+                                              handleSelectBankGrade(
+                                                selectedStudent.grado,
+                                                true
+                                              );
+                                              setBankScopeFilter('all');
+                                              setExpandedAssignIndId(ind.id);
+                                            }}
+                                            className="text-[11px] font-medium text-slate-500 hover:text-indigo-700 hover:underline cursor-pointer"
+                                          >
+                                            Editar en banco
+                                          </button>
+                                        )}
+                                        {canAdminEditExtra && nivel && (
+                                          <button
+                                            type="button"
+                                            onClick={() =>
+                                              onUpdateExtraEvaluacion?.(
+                                                selectedStudent.id,
+                                                ind.id,
+                                                ''
+                                              )
+                                            }
+                                            className="text-[11px] font-medium text-slate-500 hover:text-red-600 hover:underline cursor-pointer"
+                                          >
+                                            Limpiar
+                                          </button>
+                                        )}
+                                        <span
+                                          className={`text-[11px] font-semibold ${
+                                            nivel
+                                              ? 'text-blue-800'
+                                              : 'text-amber-700'
+                                          }`}
+                                        >
+                                          {nivel
+                                            ? `Estimación: ${nivel}`
+                                            : 'Pendiente por evaluar'}
+                                        </span>
+                                        {canReorderEval && (
+                                          <div className="flex items-center gap-0.5 pl-1 border-l border-slate-200">
+                                            <button
+                                              type="button"
+                                              disabled={idx === 0}
+                                              onClick={() =>
+                                                reorderEvalIndicators(
+                                                  idx,
+                                                  idx - 1
+                                                )
+                                              }
+                                              title="Subir indicador"
+                                              className="p-1.5 sm:p-1 text-slate-500 hover:text-slate-800 disabled:opacity-30 cursor-pointer disabled:cursor-default"
+                                            >
+                                              <ArrowUp className="w-3.5 h-3.5" />
+                                            </button>
+                                            <button
+                                              type="button"
+                                              disabled={
+                                                idx ===
+                                                unifiedEvalEntries.length - 1
+                                              }
+                                              onClick={() =>
+                                                reorderEvalIndicators(
+                                                  idx,
+                                                  idx + 1
+                                                )
+                                              }
+                                              title="Bajar indicador"
+                                              className="p-1.5 sm:p-1 text-slate-500 hover:text-slate-800 disabled:opacity-30 cursor-pointer disabled:cursor-default"
+                                            >
+                                              <ArrowDown className="w-3.5 h-3.5" />
+                                            </button>
+                                          </div>
+                                        )}
+                                      </div>
+                                    </div>
+
+                                    <p className="text-xs text-slate-800 leading-relaxed">
+                                      {ind.descripcion}
+                                    </p>
+
+                                    <LiteralCheckGroup
+                                      label={
+                                        canAdminEditExtra
+                                          ? `Estimación para Indicador #${displayNum} (${materia}):`
+                                          : `Estimación de ${materia} (Solo lectura):`
+                                      }
+                                      value={nivel}
+                                      vineta={vineta}
+                                      disabled={!canAdminEditExtra}
+                                      onChange={(nextNivel) =>
+                                        onUpdateExtraEvaluacion?.(
+                                          selectedStudent.id,
+                                          ind.id,
+                                          nextNivel
+                                        )
+                                      }
+                                    />
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          );
+                        })()}
+                      </section>
+                    );
+                  })()}
 
                   {/* 3. Recomendaciones */}
                   <section className="bg-white border border-slate-200 rounded-xl p-4 space-y-2">
@@ -5476,143 +6728,6 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
                       placeholder="Escribe las recomendaciones pedagógicas para el estudiante y representante..."
                       className="w-full px-3 py-2 text-xs border border-slate-200 rounded-lg focus:outline-none focus:border-blue-600"
                     />
-                  </section>
-
-                  {/* 4. Estimaciones de Extraacadémicas (Solo lectura para maestras y administrador) */}
-                  <section className="bg-white border border-slate-200 rounded-xl p-4 space-y-3">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div>
-                        <h3 className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
-                          <Sparkles className="w-3.5 h-3.5 text-indigo-700 shrink-0" />
-                          <span>
-                            4. Estimaciones de Extraacadémicas (Robótica, Inglés y Música)
-                          </span>
-                        </h3>
-                        <p className="text-[11px] text-slate-500 mt-0.5">
-                          Evaluación registrada por los profesores de cada área extraacadémica en{' '}
-                          <strong className="text-slate-700">{selectedStudent.grado}</strong>.
-                        </p>
-                      </div>
-                      <span className="text-[11px] font-medium text-slate-500 whitespace-nowrap">
-                        Solo lectura
-                      </span>
-                    </div>
-
-                    {(() => {
-                      const studentExtraEvals =
-                        extraEvaluaciones[selectedStudent.id] ?? {};
-                      const areasWithIndicators = MATERIAS_EXTRAACADEMICAS.map(
-                        (materia) => {
-                          const bank =
-                            extraIndicadoresBanco[materia]?.[selectedStudent.grado] ??
-                            [];
-                          const applicable = bank.filter((ind) =>
-                            doesIndicatorApplyToStudent(ind, selectedStudent.id)
-                          );
-                          const areaTeachers = profesoresExtraacademica
-                            .filter((p) => p.activa && p.materia === materia)
-                            .map((p) => p.nombre);
-                          return {
-                            materia,
-                            applicable,
-                            areaTeachers,
-                          };
-                        }
-                      ).filter((entry) => entry.applicable.length > 0);
-
-                      if (areasWithIndicators.length === 0) {
-                        return (
-                          <div className="rounded-lg border border-dashed border-slate-200 bg-slate-50/70 p-3 text-[11px] text-slate-500">
-                            Ningún profesor de extraacadémica ha registrado indicadores aplicables en{' '}
-                            <strong className="text-slate-700">
-                              {selectedStudent.grado}
-                            </strong>{' '}
-                            aún.
-                          </div>
-                        );
-                      }
-
-                      return (
-                        <div className="space-y-3">
-                          {areasWithIndicators.map(
-                            ({ materia, applicable, areaTeachers }) => {
-                              const evaluatedCount = applicable.filter((ind) =>
-                                Boolean(studentExtraEvals[ind.id])
-                              ).length;
-
-                              return (
-                                <div
-                                  key={materia}
-                                  className="rounded-lg border border-slate-200 bg-slate-50/60 overflow-hidden"
-                                >
-                                  <div className="px-3 py-2 bg-slate-100/80 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
-                                    <div className="flex flex-wrap items-center gap-1.5 min-w-0">
-                                      <span className="text-xs font-bold text-slate-900">
-                                        {materia}
-                                      </span>
-                                      {areaTeachers.length > 0 && (
-                                        <span className="text-[11px] text-slate-500 truncate">
-                                          · Prof. {areaTeachers.join(', ')}
-                                        </span>
-                                      )}
-                                    </div>
-                                    <span className="text-[11px] font-semibold text-slate-600 tabular-nums whitespace-nowrap">
-                                      {evaluatedCount}/{applicable.length} evaluado
-                                      {evaluatedCount === 1 ? '' : 's'}
-                                    </span>
-                                  </div>
-
-                                  <div className="divide-y divide-slate-200/70">
-                                    {applicable.map((ind, idx) => {
-                                      const nivel = studentExtraEvals[ind.id] ?? '';
-                                      const isSpecific =
-                                        Array.isArray(ind.estudianteIds) &&
-                                        ind.estudianteIds.length > 0;
-                                      const nivelColorClass =
-                                        nivel === 'Destacado'
-                                          ? 'text-indigo-800 bg-indigo-50 border-indigo-200'
-                                          : nivel === 'Alcanzado'
-                                            ? 'text-emerald-800 bg-emerald-50 border-emerald-200'
-                                            : nivel === 'En proceso'
-                                              ? 'text-blue-800 bg-blue-50 border-blue-200'
-                                              : nivel === 'Iniciado'
-                                                ? 'text-amber-800 bg-amber-50 border-amber-200'
-                                                : 'text-slate-500 bg-white border-slate-200';
-
-                                      return (
-                                        <div
-                                          key={ind.id}
-                                          className="px-3 py-2.5 bg-white flex flex-col sm:flex-row sm:items-center justify-between gap-2"
-                                        >
-                                          <div className="min-w-0 space-y-0.5">
-                                            <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-500">
-                                              <span className="font-semibold text-slate-700">
-                                                #{idx + 1}
-                                              </span>
-                                              {isSpecific && (
-                                                <span>· Indicador específico</span>
-                                              )}
-                                            </div>
-                                            <p className="text-xs text-slate-800 leading-relaxed">
-                                              {ind.descripcion}
-                                            </p>
-                                          </div>
-                                          <span
-                                            className={`px-2.5 py-1 text-[11px] font-semibold rounded-md border whitespace-nowrap shrink-0 self-start sm:self-center ${nivelColorClass}`}
-                                          >
-                                            {nivel || 'Pendiente'}
-                                          </span>
-                                        </div>
-                                      );
-                                    })}
-                                  </div>
-                                </div>
-                              );
-                            }
-                          )}
-                        </div>
-                      );
-                    })()}
                   </section>
                 </div>
 
@@ -5749,7 +6864,7 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
                         template={activeTemplate}
                         plantel={plantel}
                         estudiante={selectedStudent}
-                        boleta={selectedBoleta}
+                        boleta={selectedBoletaForDocument ?? selectedBoleta}
                         zoom={0.56}
                       />
                     </div>
@@ -5846,7 +6961,7 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
                 template={activeTemplate}
                 plantel={plantel}
                 estudiante={selectedStudent}
-                boleta={selectedBoleta}
+                boleta={selectedBoletaForDocument ?? selectedBoleta}
                 zoom={0.85}
               />
             </div>

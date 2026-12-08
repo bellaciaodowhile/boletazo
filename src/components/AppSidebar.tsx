@@ -11,7 +11,6 @@ import {
   ListChecks,
   LogOut,
   ShieldCheck,
-  Sparkles,
   UserCog,
   Users,
   X,
@@ -195,7 +194,7 @@ export const AppSidebar: React.FC<AppSidebarProps> = ({
                     {isAdmin ? (
                       <ShieldCheck className="w-3.5 h-3.5 text-blue-700 shrink-0" />
                     ) : isExtra ? (
-                      <Sparkles className="w-3.5 h-3.5 text-indigo-700 shrink-0" />
+                      <ListChecks className="w-3.5 h-3.5 text-indigo-700 shrink-0" />
                     ) : (
                       <GraduationCap className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
                     )}

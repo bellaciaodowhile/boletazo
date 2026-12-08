@@ -54,6 +54,7 @@ import {
   pushExtraacademicaEvaluacionesToSupabase,
   pushExtraacademicaIndicadoresToSupabase,
   pushIndicadoresBancoToSupabase,
+  pushIndicadoresOrdenToSupabase,
   pushInstrumentoEvaluacion,
   pushMaestra,
   pushMaestrasBatch,
@@ -114,7 +115,10 @@ import {
   TextElement,
   TextStyle,
 } from './types/template';
-import { buildBoletaSampleMap } from './utils/boletaMapper';
+import {
+  buildBoletaSampleMap,
+  buildBoletaWithExtraacademica,
+} from './utils/boletaMapper';
 import {
   PAPER_PRESETS,
   getPageDimensionsMm,
@@ -766,6 +770,18 @@ export default function App() {
                 : fetched.estudiantes.length === 0 && fetched.boletas.length === 0
                   ? {}
                   : prev.extraacademicaEvaluaciones ?? {},
+            indicadoresOrdenPorGrado:
+              fetched.indicadoresOrdenPorGrado !== undefined
+                ? fetched.indicadoresOrdenPorGrado
+                : isRemoteEmpty
+                  ? {}
+                  : prev.indicadoresOrdenPorGrado ?? {},
+            indicadoresOrdenPorEstudiante:
+              fetched.indicadoresOrdenPorEstudiante !== undefined
+                ? fetched.indicadoresOrdenPorEstudiante
+                : isRemoteEmpty
+                  ? {}
+                  : prev.indicadoresOrdenPorEstudiante ?? {},
             instrumentosEvaluacion:
               fetched.instrumentosEvaluacion !== undefined
                 ? fetched.instrumentosEvaluacion
@@ -1149,7 +1165,13 @@ export default function App() {
         ...buildBoletaSampleMap(
           schoolState.configuracionPlantel,
           firstEst,
-          firstBol
+          buildBoletaWithExtraacademica(
+            firstBol,
+            schoolState.extraacademicaIndicadoresBanco,
+            schoolState.extraacademicaEvaluaciones,
+            schoolState.indicadoresOrdenPorGrado,
+            schoolState.indicadoresOrdenPorEstudiante
+          )
         ),
       };
     }
@@ -2528,6 +2550,200 @@ export default function App() {
     );
   };
 
+  const handleSaveGradeIndicatorsOrder = async (
+    grado: GradoEscolar,
+    orderedIds: string[],
+    nextGradeBank?: IndicadorBase[]
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (session?.role === 'extraacademica') {
+      return {
+        ok: false,
+        error: 'Sin permisos para ordenar indicadores del grado.',
+      };
+    }
+    if (session?.role === 'teacher' && !hasSessionGradeAccess(session, grado)) {
+      return {
+        ok: false,
+        error: 'Sin permisos para ordenar indicadores de este grado.',
+      };
+    }
+
+    const prev = schoolStateRef.current;
+    const nextOrdenMap: Partial<Record<GradoEscolar, string[]>> = {
+      ...(prev.indicadoresOrdenPorGrado ?? {}),
+      [grado]: orderedIds,
+    };
+
+    let nextBanco = prev.indicadoresBanco;
+    let nextBoletas = prev.boletas;
+    let gradeBankChanged = false;
+
+    if (Array.isArray(nextGradeBank)) {
+      const prevGradeBank = buildGradeIndicatorsMap(prev)[grado] ?? [];
+      const sameGradeOrder =
+        prevGradeBank.length === nextGradeBank.length &&
+        prevGradeBank.every((item, idx) => item.id === nextGradeBank[idx]?.id);
+
+      if (!sameGradeOrder) {
+        gradeBankChanged = true;
+        const normalizedBank: IndicadorBase[] = nextGradeBank.map((base) => {
+          const cleanIds = normalizeEstudianteIds(base.estudianteIds);
+          return cleanIds !== undefined
+            ? { ...base, estudianteIds: cleanIds }
+            : {
+                id: base.id,
+                area: base.area,
+                descripcion: base.descripcion,
+                vineta: base.vineta,
+              };
+        });
+
+        const now = new Date().toISOString();
+        nextBoletas = prev.boletas.map((b) => {
+          if (b.grado !== grado) return b;
+          const nextIndicadores: IndicadorEvaluado[] = normalizedBank
+            .filter((base) => doesIndicatorApplyToStudent(base, b.estudianteId))
+            .map((base) => {
+              const existingById = b.indicadores.find((i) => i.id === base.id);
+              const existingByText =
+                existingById ??
+                b.indicadores.find(
+                  (i) =>
+                    i.area.trim().toLowerCase() === base.area.trim().toLowerCase() &&
+                    i.descripcion.trim().toLowerCase() ===
+                      base.descripcion.trim().toLowerCase()
+                );
+              return {
+                id: base.id,
+                area: base.area,
+                descripcion: base.descripcion,
+                nivel: existingByText?.nivel ?? '',
+                vineta: normalizeIndicadorVineta(base.vineta),
+              };
+            });
+
+          return {
+            ...b,
+            indicadores: nextIndicadores,
+            updatedAt: now,
+          };
+        });
+
+        nextBanco = {
+          ...buildGradeIndicatorsMap(prev),
+          [grado]: normalizedBank,
+        };
+      }
+    }
+
+    const nextState: SchoolDatabaseState = {
+      ...prev,
+      ...(gradeBankChanged
+        ? { indicadoresBanco: nextBanco, boletas: nextBoletas }
+        : {}),
+      indicadoresOrdenPorGrado: nextOrdenMap,
+    };
+    schoolStateRef.current = nextState;
+    setSchoolState(nextState);
+
+    return runTrackedSave(
+      async (): Promise<{ ok: boolean; error?: string }> => {
+        if (!supabaseReady) return { ok: true };
+        if (gradeBankChanged) {
+          const bankRes = await enqueueBankAndGradeBoletasSave([grado]);
+          if (!bankRes.ok) {
+            return bankRes;
+          }
+        }
+        const orderRes = await pushIndicadoresOrdenToSupabase(
+          supabaseConfig,
+          nextOrdenMap,
+          nextState.indicadoresOrdenPorEstudiante ?? {}
+        );
+        if (!orderRes.ok) {
+          const msg =
+            orderRes.error ??
+            'No se pudo guardar el orden de indicadores en Supabase.';
+          setSupabaseSyncError(msg);
+          return { ok: false, error: msg };
+        }
+        setSupabaseSyncError(null);
+        return { ok: true };
+      },
+      (res) => res.ok,
+      {
+        savingMsg: 'Ordenando indicadores...',
+        successMsg: 'Guardado correctamente',
+        getError: (res) => res.error,
+      }
+    );
+  };
+
+  const handleSaveStudentIndicatorsOrder = async (
+    studentId: string,
+    orderedIds: string[] | null
+  ): Promise<{ ok: boolean; error?: string }> => {
+    const prev = schoolStateRef.current;
+    const student = prev.estudiantes.find((e) => e.id === studentId);
+    if (!student || session?.role === 'extraacademica') {
+      return {
+        ok: false,
+        error: 'Sin permisos para ordenar indicadores de esta boleta.',
+      };
+    }
+    if (
+      session?.role === 'teacher' &&
+      !hasSessionGradeAccess(session, student.grado)
+    ) {
+      return {
+        ok: false,
+        error: 'Sin permisos para ordenar indicadores de este grado.',
+      };
+    }
+
+    const nextPorEstudiante: Record<string, string[]> = {
+      ...(prev.indicadoresOrdenPorEstudiante ?? {}),
+    };
+    if (orderedIds === null || orderedIds.length === 0) {
+      delete nextPorEstudiante[studentId];
+    } else {
+      nextPorEstudiante[studentId] = orderedIds;
+    }
+
+    const nextState: SchoolDatabaseState = {
+      ...prev,
+      indicadoresOrdenPorEstudiante: nextPorEstudiante,
+    };
+    schoolStateRef.current = nextState;
+    setSchoolState(nextState);
+
+    return runTrackedSave(
+      async (): Promise<{ ok: boolean; error?: string }> => {
+        if (!supabaseReady) return { ok: true };
+        const orderRes = await pushIndicadoresOrdenToSupabase(
+          supabaseConfig,
+          nextState.indicadoresOrdenPorGrado ?? {},
+          nextPorEstudiante
+        );
+        if (!orderRes.ok) {
+          const msg =
+            orderRes.error ??
+            'No se pudo guardar el orden de indicadores de la boleta en Supabase.';
+          setSupabaseSyncError(msg);
+          return { ok: false, error: msg };
+        }
+        setSupabaseSyncError(null);
+        return { ok: true };
+      },
+      (res) => res.ok,
+      {
+        savingMsg: 'Ordenando indicadores...',
+        successMsg: 'Guardado correctamente',
+        getError: (res) => res.error,
+      }
+    );
+  };
+
   const handleAddIndicatorToGrades = (
     targetGrados: GradoEscolar[],
     indicator: Omit<IndicadorBase, 'id'>
@@ -2800,6 +3016,16 @@ export default function App() {
       nextExtraEvals = copy;
     }
 
+    const hadStudentOrder = Boolean(
+      prev.indicadoresOrdenPorEstudiante?.[studentId]
+    );
+    let nextStudentOrder = prev.indicadoresOrdenPorEstudiante;
+    if (hadStudentOrder && nextStudentOrder) {
+      const copy = { ...nextStudentOrder };
+      delete copy[studentId];
+      nextStudentOrder = copy;
+    }
+
     const nextState: SchoolDatabaseState = {
       ...prev,
       estudiantes: prev.estudiantes.filter((e) => e.id !== studentId),
@@ -2809,6 +3035,9 @@ export default function App() {
         ? { extraacademicaIndicadoresBanco: nextExtraBanco }
         : {}),
       ...(hadExtraEvals ? { extraacademicaEvaluaciones: nextExtraEvals } : {}),
+      ...(hadStudentOrder
+        ? { indicadoresOrdenPorEstudiante: nextStudentOrder }
+        : {}),
     };
     schoolStateRef.current = nextState;
     setSchoolState(nextState);
@@ -2842,6 +3071,13 @@ export default function App() {
           await pushExtraacademicaEvaluacionesToSupabase(
             supabaseConfig,
             nextExtraEvals
+          );
+        }
+        if (hadStudentOrder && nextStudentOrder) {
+          await pushIndicadoresOrdenToSupabase(
+            supabaseConfig,
+            nextState.indicadoresOrdenPorGrado ?? {},
+            nextStudentOrder
           );
         }
         return { ok: true };
@@ -2895,6 +3131,8 @@ export default function App() {
       estudiantes: [],
       boletas: [],
       indicadoresBanco: emptyBank,
+      indicadoresOrdenPorGrado: {},
+      indicadoresOrdenPorEstudiante: {},
       extraacademicaIndicadoresBanco: {},
       extraacademicaEvaluaciones: {},
       instrumentosEvaluacion: [],
@@ -3027,6 +3265,18 @@ export default function App() {
                   : fetched.estudiantes.length === 0 && fetched.boletas.length === 0
                     ? {}
                     : prev.extraacademicaEvaluaciones ?? {},
+              indicadoresOrdenPorGrado:
+                fetched.indicadoresOrdenPorGrado !== undefined
+                  ? fetched.indicadoresOrdenPorGrado
+                  : isRemoteEmpty
+                    ? {}
+                    : prev.indicadoresOrdenPorGrado ?? {},
+              indicadoresOrdenPorEstudiante:
+                fetched.indicadoresOrdenPorEstudiante !== undefined
+                  ? fetched.indicadoresOrdenPorEstudiante
+                  : isRemoteEmpty
+                    ? {}
+                    : prev.indicadoresOrdenPorEstudiante ?? {},
               instrumentosEvaluacion:
                 fetched.instrumentosEvaluacion !== undefined
                   ? fetched.instrumentosEvaluacion
@@ -4105,6 +4355,18 @@ export default function App() {
                           fetched.boletas.length === 0
                         ? {}
                         : prev.extraacademicaEvaluaciones ?? {},
+                  indicadoresOrdenPorGrado:
+                    fetched.indicadoresOrdenPorGrado !== undefined
+                      ? fetched.indicadoresOrdenPorGrado
+                      : isRemoteEmpty
+                        ? {}
+                        : prev.indicadoresOrdenPorGrado ?? {},
+                  indicadoresOrdenPorEstudiante:
+                    fetched.indicadoresOrdenPorEstudiante !== undefined
+                      ? fetched.indicadoresOrdenPorEstudiante
+                      : isRemoteEmpty
+                        ? {}
+                        : prev.indicadoresOrdenPorEstudiante ?? {},
                   instrumentosEvaluacion:
                     fetched.instrumentosEvaluacion !== undefined
                       ? fetched.instrumentosEvaluacion
@@ -4201,6 +4463,18 @@ export default function App() {
                           fetched.boletas.length === 0
                         ? {}
                         : prev.extraacademicaEvaluaciones ?? {},
+                  indicadoresOrdenPorGrado:
+                    fetched.indicadoresOrdenPorGrado !== undefined
+                      ? fetched.indicadoresOrdenPorGrado
+                      : isRemoteEmpty
+                        ? {}
+                        : prev.indicadoresOrdenPorGrado ?? {},
+                  indicadoresOrdenPorEstudiante:
+                    fetched.indicadoresOrdenPorEstudiante !== undefined
+                      ? fetched.indicadoresOrdenPorEstudiante
+                      : isRemoteEmpty
+                        ? {}
+                        : prev.indicadoresOrdenPorEstudiante ?? {},
                   instrumentosEvaluacion:
                     fetched.instrumentosEvaluacion !== undefined
                       ? fetched.instrumentosEvaluacion
@@ -4319,6 +4593,18 @@ export default function App() {
                         fetched.boletas.length === 0
                       ? {}
                       : prev.extraacademicaEvaluaciones ?? {},
+                indicadoresOrdenPorGrado:
+                  fetched.indicadoresOrdenPorGrado !== undefined
+                    ? fetched.indicadoresOrdenPorGrado
+                    : isRemoteEmpty
+                      ? {}
+                      : prev.indicadoresOrdenPorGrado ?? {},
+                indicadoresOrdenPorEstudiante:
+                  fetched.indicadoresOrdenPorEstudiante !== undefined
+                    ? fetched.indicadoresOrdenPorEstudiante
+                    : isRemoteEmpty
+                      ? {}
+                      : prev.indicadoresOrdenPorEstudiante ?? {},
                 instrumentosEvaluacion:
                   fetched.instrumentosEvaluacion !== undefined
                     ? fetched.instrumentosEvaluacion
@@ -4655,11 +4941,32 @@ export default function App() {
                 schoolState.extraacademicaIndicadoresBanco ?? {}
               }
               extraEvaluaciones={schoolState.extraacademicaEvaluaciones ?? {}}
+              indicadoresOrdenPorGrado={
+                schoolState.indicadoresOrdenPorGrado ?? {}
+              }
+              indicadoresOrdenPorEstudiante={
+                schoolState.indicadoresOrdenPorEstudiante ?? {}
+              }
+              onSaveGradeIndicatorsOrder={handleSaveGradeIndicatorsOrder}
+              onSaveStudentIndicatorsOrder={handleSaveStudentIndicatorsOrder}
               onSaveProfesorExtra={
                 session.role === 'admin' ? handleSaveProfesorExtra : undefined
               }
               onDeleteProfesorExtra={
                 session.role === 'admin' ? handleDeleteProfesorExtra : undefined
+              }
+              onSaveExtraIndicatorsBank={
+                session.role === 'admin'
+                  ? handleSaveExtraIndicatorsBank
+                  : undefined
+              }
+              onAddExtraIndicatorToGrades={
+                session.role === 'admin'
+                  ? handleAddExtraIndicatorToGrades
+                  : undefined
+              }
+              onUpdateExtraEvaluacion={
+                session.role === 'admin' ? handleUpdateExtraEvaluacion : undefined
               }
             />
           )}
@@ -4892,6 +5199,18 @@ export default function App() {
                           fetched.boletas.length === 0
                         ? {}
                         : prev.extraacademicaEvaluaciones ?? {},
+                  indicadoresOrdenPorGrado:
+                    fetched.indicadoresOrdenPorGrado !== undefined
+                      ? fetched.indicadoresOrdenPorGrado
+                      : isRemoteEmpty
+                        ? {}
+                        : prev.indicadoresOrdenPorGrado ?? {},
+                  indicadoresOrdenPorEstudiante:
+                    fetched.indicadoresOrdenPorEstudiante !== undefined
+                      ? fetched.indicadoresOrdenPorEstudiante
+                      : isRemoteEmpty
+                        ? {}
+                        : prev.indicadoresOrdenPorEstudiante ?? {},
                   instrumentosEvaluacion:
                     fetched.instrumentosEvaluacion !== undefined
                       ? fetched.instrumentosEvaluacion

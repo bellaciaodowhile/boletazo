@@ -30,6 +30,7 @@ import {
 } from '../utils/teacherAccounts';
 
 export const INDICADORES_BANCO_DOC_ID = 'sys_indicadores_banco';
+export const INDICADORES_ORDEN_DOC_ID = 'sys_indicadores_orden';
 export const EXTRA_PROFESORES_DOC_ID = 'sys_extraacademica_profesores';
 export const EXTRA_INDICADORES_DOC_ID = 'sys_extraacademica_indicadores';
 export const EXTRA_EVALUACIONES_DOC_ID = 'sys_extraacademica_evaluaciones';
@@ -196,6 +197,7 @@ export async function fetchSchoolStateFromSupabase(
     extraProfRes,
     extraIndRes,
     extraEvalRes,
+    ordenRes,
   ] = await Promise.all([
     client.from('configuracion_plantel').select('*').eq('id', 'plantel_principal').maybeSingle(),
     fetchAllRows((from, to) =>
@@ -250,6 +252,11 @@ export async function fetchSchoolStateFromSupabase(
       .select('documento')
       .eq('id', EXTRA_EVALUACIONES_DOC_ID)
       .maybeSingle(),
+    client
+      .from('plantillas_fpdf')
+      .select('documento')
+      .eq('id', INDICADORES_ORDEN_DOC_ID)
+      .maybeSingle(),
   ]);
 
   const firstError =
@@ -271,7 +278,8 @@ export async function fetchSchoolStateFromSupabase(
     instRes.data.length === 0 &&
     !extraProfRes.data &&
     !extraIndRes.data &&
-    !extraEvalRes.data
+    !extraEvalRes.data &&
+    !ordenRes.data
   ) {
     return {
       ok: false,
@@ -449,6 +457,29 @@ export async function fetchSchoolStateFromSupabase(
     }
   }
 
+  let parsedIndicadoresOrden: Partial<Record<GradoEscolar, string[]>> | undefined;
+  let parsedIndicadoresOrdenEstudiante: Record<string, string[]> | undefined;
+  if (!ordenRes.error && ordenRes.data?.documento) {
+    const rawOrden = parseJsonField<unknown>(ordenRes.data.documento, null);
+    if (rawOrden && typeof rawOrden === 'object' && !Array.isArray(rawOrden)) {
+      const obj = rawOrden as Record<string, unknown>;
+      if ('porGrado' in obj || 'porEstudiante' in obj) {
+        if (obj.porGrado && typeof obj.porGrado === 'object' && !Array.isArray(obj.porGrado)) {
+          parsedIndicadoresOrden = obj.porGrado as Partial<Record<GradoEscolar, string[]>>;
+        }
+        if (
+          obj.porEstudiante &&
+          typeof obj.porEstudiante === 'object' &&
+          !Array.isArray(obj.porEstudiante)
+        ) {
+          parsedIndicadoresOrdenEstudiante = obj.porEstudiante as Record<string, string[]>;
+        }
+      } else {
+        parsedIndicadoresOrden = obj as Partial<Record<GradoEscolar, string[]>>;
+      }
+    }
+  }
+
   const instrumentosEvaluacion: InstrumentoEvaluacion[] | undefined =
     !instRes.error
       ? (instRes.data ?? []).map(mapRowToInstrumento)
@@ -466,6 +497,8 @@ export async function fetchSchoolStateFromSupabase(
       boletas,
       plantillaActiva,
       indicadoresBanco: parsedBanco,
+      indicadoresOrdenPorGrado: parsedIndicadoresOrden,
+      indicadoresOrdenPorEstudiante: parsedIndicadoresOrdenEstudiante,
       extraacademicaIndicadoresBanco: parsedExtraIndicadores,
       extraacademicaEvaluaciones: parsedExtraEvaluaciones,
       instrumentosEvaluacion,
@@ -1063,6 +1096,20 @@ export async function syncAllStateToSupabase(
     }
   }
 
+  if (state.indicadoresOrdenPorGrado || state.indicadoresOrdenPorEstudiante) {
+    const rOrden = await pushIndicadoresOrdenToSupabase(
+      config,
+      state.indicadoresOrdenPorGrado ?? {},
+      state.indicadoresOrdenPorEstudiante ?? {}
+    );
+    if (!rOrden.ok) {
+      return {
+        ok: false,
+        message: `Error en orden de indicadores: ${rOrden.error}`,
+      };
+    }
+  }
+
   const instrumentosCount = state.instrumentosEvaluacion?.length ?? 0;
   if (instrumentosCount > 0 && state.instrumentosEvaluacion) {
     const r6 = await pushInstrumentosBatch(config, state.instrumentosEvaluacion);
@@ -1441,6 +1488,29 @@ export async function pushIndicadoresBancoToSupabase(
   return { ok: true };
 }
 
+export async function pushIndicadoresOrdenToSupabase(
+  config: SupabaseConnectionConfig,
+  ordenPorGrado: Partial<Record<GradoEscolar, string[]>>,
+  ordenPorEstudiante: Record<string, string[]> = {}
+): Promise<{ ok: boolean; error?: string }> {
+  const client = createSupabaseClientInstance(config);
+  if (!client) return { ok: true };
+  const res = await client.from('plantillas_fpdf').upsert({
+    id: INDICADORES_ORDEN_DOC_ID,
+    nombre: '__indicadores_orden__',
+    documento: {
+      porGrado: ordenPorGrado,
+      porEstudiante: ordenPorEstudiante,
+    },
+    es_activa: false,
+    updated_at: new Date().toISOString(),
+  });
+  if (res.error) {
+    return { ok: false, error: res.error.message };
+  }
+  return { ok: true };
+}
+
 export async function pushProfesoresExtraacademicaToSupabase(
   config: SupabaseConnectionConfig,
   profesores: ProfesorExtraacademica[]
@@ -1526,6 +1596,7 @@ export async function clearDatabaseInSupabase(
   }
 
   await client.from('plantillas_fpdf').delete().eq('id', INDICADORES_BANCO_DOC_ID);
+  await client.from('plantillas_fpdf').delete().eq('id', INDICADORES_ORDEN_DOC_ID);
   await client.from('plantillas_fpdf').delete().eq('id', EXTRA_INDICADORES_DOC_ID);
   await client.from('plantillas_fpdf').delete().eq('id', EXTRA_EVALUACIONES_DOC_ID);
 
