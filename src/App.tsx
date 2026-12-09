@@ -42,11 +42,13 @@ import {
   fetchMaestrasFromSupabase,
   fetchProfesoresExtraacademicaFromSupabase,
   fetchSchoolStateFromSupabase,
+  fetchSupervisoresFromSupabase,
   getEnvSupabaseConfig,
   isSupabaseConfigured,
   loadLocalSchoolState,
   persistBatchImportToSupabase,
   pushActiveTemplateToSupabase,
+  pushAuditoriaActualizacionesToSupabase,
   pushBoletasBatch,
   pushConfiguracionPlantelStrict,
   pushEstudianteAndBoleta,
@@ -59,6 +61,7 @@ import {
   pushMaestra,
   pushMaestrasBatch,
   pushProfesoresExtraacademicaToSupabase,
+  pushSupervisoresToSupabase,
   removeEstudianteFromSupabase,
   removeInstrumentoEvaluacionFromSupabase,
   removeMaestraFromSupabase,
@@ -69,6 +72,7 @@ import {
   verifyAdminUsernameInSupabase,
 } from './services/supabaseService';
 import {
+  AuditoriaActualizaciones,
   BoletaInforme,
   ConfiguracionPlantel,
   Estudiante,
@@ -84,13 +88,16 @@ import {
   Maestra,
   MateriaExtraacademica,
   ProfesorExtraacademica,
+  RegistroActualizacion,
   SchoolDatabaseState,
   SupabaseConnectionConfig,
+  Supervisor,
   UserSession,
   WorkspaceSection,
   compareEstudiantesByGradoAndName,
   compareMaestrasByGrado,
   compareProfesoresExtraacademica,
+  compareSupervisores,
   doesIndicatorApplyToStudent,
   getGradoOrderIndex,
   getMaestraGrados,
@@ -121,6 +128,7 @@ import {
 } from './utils/boletaMapper';
 import {
   PAPER_PRESETS,
+  getElementVisualHeightMm,
   getPageDimensionsMm,
   getTableTotalWidthMm,
   isTableDisordered,
@@ -143,12 +151,14 @@ import {
   normalizeAdminUsername,
   normalizeExistingMaestrasSafe,
   normalizeExistingProfesoresExtraSafe,
+  normalizeExistingSupervisoresSafe,
   normalizeTeacherUsername,
   parseGradosField,
   reconcileAndRepairMaestras,
   suggestUniqueTeacherUsername,
   validateAdminUsername,
   validateExtraTeacherUsername,
+  validateSupervisorUsername,
   validateTeacherUsername,
 } from './utils/teacherAccounts';
 
@@ -363,6 +373,12 @@ function migrateLegacySchoolState(
     nextMaestras,
     normalizedAdminUser
   ).sort(compareProfesoresExtraacademica);
+  const nextSupervisores = normalizeExistingSupervisoresSafe(
+    state.supervisores ?? [],
+    nextMaestras,
+    nextProfesoresExtra,
+    normalizedAdminUser
+  ).sort(compareSupervisores);
 
   const nextEstudiantes = state.estudiantes
     .map((e, idx) => ({
@@ -386,6 +402,7 @@ function migrateLegacySchoolState(
     configuracionPlantel: nextPlantel,
     maestras: nextMaestras,
     profesoresExtraacademica: nextProfesoresExtra,
+    supervisores: nextSupervisores,
     extraacademicaIndicadoresBanco: state.extraacademicaIndicadoresBanco ?? {},
     extraacademicaEvaluaciones: state.extraacademicaEvaluaciones ?? {},
     estudiantes: nextEstudiantes,
@@ -758,6 +775,12 @@ export default function App() {
                 : isRemoteEmpty
                   ? []
                   : prev.profesoresExtraacademica ?? [],
+            supervisores:
+              fetched.supervisores !== undefined
+                ? migrated.supervisores
+                : isRemoteEmpty
+                  ? []
+                  : prev.supervisores ?? [],
             extraacademicaIndicadoresBanco:
               fetched.extraacademicaIndicadoresBanco !== undefined
                 ? fetched.extraacademicaIndicadoresBanco
@@ -1310,6 +1333,27 @@ export default function App() {
     handleUpdateElement,
   ]);
 
+  const buildAuditActor = useCallback(
+    (detalle?: string): RegistroActualizacion | undefined => {
+      if (!session) return undefined;
+      return {
+        nombre: session.displayName,
+        usuario: session.usuario,
+        role: session.role,
+        updatedAt: new Date().toISOString(),
+        ...(detalle ? { detalle } : {}),
+      };
+    },
+    [session]
+  );
+
+  const pushLatestAuditoriaIfReady = useCallback(async () => {
+    if (!supabaseReady) return;
+    const latestAudit = schoolStateRef.current.auditoriaActualizaciones;
+    if (!latestAudit) return;
+    await pushAuditoriaActualizacionesToSupabase(supabaseConfig, latestAudit);
+  }, [supabaseReady, supabaseConfig]);
+
   // Cola serializada y coalescente por estudiante para evitar carreras al evaluar indicadores
   const enqueueStudentAndBoletaSave = useCallback(
     (studentId: string): Promise<{ ok: boolean; error?: string }> => {
@@ -1346,6 +1390,12 @@ export default function App() {
               } else {
                 lastError = undefined;
                 setSupabaseSyncError(null);
+                if (latest.auditoriaActualizaciones) {
+                  await pushAuditoriaActualizacionesToSupabase(
+                    supabaseConfig,
+                    latest.auditoriaActualizaciones
+                  );
+                }
               }
             } else if (student) {
               const res = await pushEstudiantesBatch(supabaseConfig, [student]);
@@ -1356,6 +1406,12 @@ export default function App() {
               } else {
                 lastError = undefined;
                 setSupabaseSyncError(null);
+                if (latest.auditoriaActualizaciones) {
+                  await pushAuditoriaActualizacionesToSupabase(
+                    supabaseConfig,
+                    latest.auditoriaActualizaciones
+                  );
+                }
               }
             }
 
@@ -1380,6 +1436,7 @@ export default function App() {
   const handleUpdatePlantel = (patch: Partial<ConfiguracionPlantel>) => {
     if (session?.role !== 'admin') return;
     const prev = schoolStateRef.current;
+    const actor = buildAuditActor('Configuración del plantel');
     const nextPlantel: ConfiguracionPlantel = {
       ...prev.configuracionPlantel,
       ...patch,
@@ -1388,6 +1445,14 @@ export default function App() {
     const nextState: SchoolDatabaseState = {
       ...prev,
       configuracionPlantel: nextPlantel,
+      ...(actor
+        ? {
+            auditoriaActualizaciones: {
+              ...(prev.auditoriaActualizaciones ?? {}),
+              plantel: actor,
+            },
+          }
+        : {}),
     };
     schoolStateRef.current = nextState;
     setSchoolState(nextState);
@@ -1408,6 +1473,7 @@ export default function App() {
           setSupabaseSyncError(msg);
           return { ok: false, error: msg };
         }
+        await pushLatestAuditoriaIfReady();
         setSupabaseSyncError(null);
         return { ok: true };
       },
@@ -1436,7 +1502,8 @@ export default function App() {
     const validation = validateAdminUsername(
       rawUsuario,
       prev.maestras,
-      prev.profesoresExtraacademica ?? []
+      prev.profesoresExtraacademica ?? [],
+      prev.supervisores ?? []
     );
     if (!validation.valid) {
       return {
@@ -1600,7 +1667,8 @@ export default function App() {
       prev.maestras,
       maestra.id,
       prev.configuracionPlantel.usuarioAdmin,
-      prev.profesoresExtraacademica ?? []
+      prev.profesoresExtraacademica ?? [],
+      prev.supervisores ?? []
     );
     if (!validation.valid) {
       return { ok: false, error: validation.error };
@@ -1613,6 +1681,11 @@ export default function App() {
       grados: parseGradosField(maestra.grados, maestra.grado),
     };
 
+    const actor = buildAuditActor(
+      prev.maestras.some((m) => m.id === normalizedMaestra.id)
+        ? 'Perfil docente actualizado'
+        : 'Perfil docente creado'
+    );
     const exists = prev.maestras.some((m) => m.id === normalizedMaestra.id);
     const nextList = (
       exists
@@ -1621,7 +1694,21 @@ export default function App() {
           )
         : [...prev.maestras, normalizedMaestra]
     ).sort(compareMaestrasByGrado);
-    const nextState: SchoolDatabaseState = { ...prev, maestras: nextList };
+    const nextState: SchoolDatabaseState = {
+      ...prev,
+      maestras: nextList,
+      ...(actor
+        ? {
+            auditoriaActualizaciones: {
+              ...(prev.auditoriaActualizaciones ?? {}),
+              maestras: {
+                ...(prev.auditoriaActualizaciones?.maestras ?? {}),
+                [normalizedMaestra.id]: actor,
+              },
+            },
+          }
+        : {}),
+    };
     schoolStateRef.current = nextState;
     setSchoolState(nextState);
 
@@ -1637,6 +1724,7 @@ export default function App() {
               'No se pudo guardar la maestra en Supabase. Verifica que el usuario no esté repetido.',
           };
         }
+        await pushLatestAuditoriaIfReady();
         return { ok: true };
       },
       (res) => res.ok,
@@ -1783,7 +1871,8 @@ export default function App() {
       existingList,
       prev.maestras,
       profesor.id,
-      prev.configuracionPlantel.usuarioAdmin
+      prev.configuracionPlantel.usuarioAdmin,
+      prev.supervisores ?? []
     );
     if (!validation.valid) {
       return { ok: false, error: validation.error };
@@ -1803,6 +1892,9 @@ export default function App() {
     };
 
     const exists = existingList.some((p) => p.id === normalizedProf.id);
+    const actor = buildAuditActor(
+      exists ? 'Perfil extraacadémica actualizado' : 'Perfil extraacadémica creado'
+    );
     const nextList = (
       exists
         ? existingList.map((p) =>
@@ -1814,6 +1906,17 @@ export default function App() {
     const nextState: SchoolDatabaseState = {
       ...prev,
       profesoresExtraacademica: nextList,
+      ...(actor
+        ? {
+            auditoriaActualizaciones: {
+              ...(prev.auditoriaActualizaciones ?? {}),
+              profesoresExtra: {
+                ...(prev.auditoriaActualizaciones?.profesoresExtra ?? {}),
+                [normalizedProf.id]: actor,
+              },
+            },
+          }
+        : {}),
     };
     schoolStateRef.current = nextState;
     setSchoolState(nextState);
@@ -1833,6 +1936,7 @@ export default function App() {
               'No se pudo guardar el profesor de extraacadémica en Supabase.',
           };
         }
+        await pushLatestAuditoriaIfReady();
         setSupabaseSyncError(null);
         return { ok: true };
       },
@@ -1883,6 +1987,185 @@ export default function App() {
     );
   };
 
+  const handleSaveSupervisor = async (
+    supervisor: Supervisor
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (session?.role !== 'admin') {
+      return {
+        ok: false,
+        error: 'Solo el Administrador puede gestionar supervisores.',
+      };
+    }
+    const prev = schoolStateRef.current;
+    const existingList = prev.supervisores ?? [];
+    const validation = validateSupervisorUsername(
+      supervisor.usuario,
+      existingList,
+      prev.maestras,
+      prev.profesoresExtraacademica ?? [],
+      supervisor.id,
+      prev.configuracionPlantel.usuarioAdmin
+    );
+    if (!validation.valid) {
+      return { ok: false, error: validation.error };
+    }
+
+    const normalizedSup: Supervisor = {
+      ...supervisor,
+      nombre: supervisor.nombre.trim(),
+      usuario: validation.normalized,
+    };
+
+    const exists = existingList.some((s) => s.id === normalizedSup.id);
+    const actor = buildAuditActor(
+      exists ? 'Perfil supervisor actualizado' : 'Perfil supervisor creado'
+    );
+    const nextList = (
+      exists
+        ? existingList.map((s) =>
+            s.id === normalizedSup.id ? normalizedSup : s
+          )
+        : [...existingList, normalizedSup]
+    ).sort(compareSupervisores);
+
+    const nextState: SchoolDatabaseState = {
+      ...prev,
+      supervisores: nextList,
+      ...(actor
+        ? {
+            auditoriaActualizaciones: {
+              ...(prev.auditoriaActualizaciones ?? {}),
+              supervisores: {
+                ...(prev.auditoriaActualizaciones?.supervisores ?? {}),
+                [normalizedSup.id]: actor,
+              },
+            },
+          }
+        : {}),
+    };
+    schoolStateRef.current = nextState;
+    setSchoolState(nextState);
+
+    return runTrackedSave(
+      async (): Promise<{ ok: boolean; error?: string }> => {
+        if (!supabaseReady) return { ok: true };
+        const res = await pushSupervisoresToSupabase(supabaseConfig, nextList);
+        if (!res.ok) {
+          return {
+            ok: false,
+            error:
+              res.error ??
+              'No se pudo guardar el supervisor en Supabase.',
+          };
+        }
+        await pushLatestAuditoriaIfReady();
+        setSupabaseSyncError(null);
+        return { ok: true };
+      },
+      (res) => res.ok,
+      {
+        savingMsg: 'Guardando supervisor...',
+        successMsg: 'Guardado correctamente',
+        getError: (res) => res.error,
+      }
+    );
+  };
+
+  const handleDeleteSupervisor = (id: string) => {
+    if (session?.role !== 'admin') return;
+    const prev = schoolStateRef.current;
+    const nextList = (prev.supervisores ?? []).filter((s) => s.id !== id);
+    const nextState: SchoolDatabaseState = {
+      ...prev,
+      supervisores: nextList,
+    };
+    schoolStateRef.current = nextState;
+    setSchoolState(nextState);
+    void runTrackedSave(
+      async () => {
+        if (!supabaseReady) return { ok: true };
+        const res = await pushSupervisoresToSupabase(supabaseConfig, nextList);
+        if (!res.ok) {
+          const msg =
+            res.error ?? 'No se pudo eliminar el supervisor en Supabase.';
+          setSupabaseSyncError(msg);
+          return { ok: false, error: msg };
+        }
+        setSupabaseSyncError(null);
+        return { ok: true };
+      },
+      (res) => res.ok,
+      {
+        savingMsg: 'Eliminando supervisor...',
+        successMsg: 'Guardado correctamente',
+        getError: (res) => res.error,
+      }
+    );
+  };
+
+  const stampBankWithAudit = (
+    prevList: IndicadorBase[],
+    nextList: IndicadorBase[],
+    existingIndAudit: Record<string, RegistroActualizacion>
+  ): {
+    stampedList: IndicadorBase[];
+    nextIndAudit: Record<string, RegistroActualizacion>;
+  } => {
+    const prevById = new Map(prevList.map((item) => [item.id, item]));
+    const nextIndAudit = { ...existingIndAudit };
+    const stampedList = nextList.map((base) => {
+      const prevItem = prevById.get(base.id);
+      const cleanIds = normalizeEstudianteIds(base.estudianteIds);
+      const prevIds = prevItem
+        ? normalizeEstudianteIds(prevItem.estudianteIds)
+        : undefined;
+      const changedParts: string[] = [];
+      if (!prevItem) {
+        changedParts.push('Indicador creado');
+      } else {
+        if (prevItem.area.trim() !== base.area.trim()) changedParts.push('Área');
+        if (prevItem.descripcion.trim() !== base.descripcion.trim()) {
+          changedParts.push('Texto');
+        }
+        if (
+          normalizeIndicadorVineta(prevItem.vineta) !==
+          normalizeIndicadorVineta(base.vineta)
+        ) {
+          changedParts.push('Viñeta');
+        }
+        const idsKeyNext = JSON.stringify(cleanIds ?? null);
+        const idsKeyPrev = JSON.stringify(prevIds ?? null);
+        if (idsKeyNext !== idsKeyPrev) {
+          changedParts.push('Estudiantes asignados');
+        }
+      }
+      const preservedAudit =
+        prevItem?.actualizadoPor ??
+        base.actualizadoPor ??
+        existingIndAudit[base.id];
+      const finalAudit =
+        changedParts.length > 0
+          ? buildAuditActor(
+              !prevItem
+                ? 'Indicador creado'
+                : `Editado: ${changedParts.join(', ')}`
+            ) ?? preservedAudit
+          : preservedAudit;
+      if (finalAudit) {
+        nextIndAudit[base.id] = finalAudit;
+      }
+      return {
+        id: base.id,
+        area: base.area,
+        descripcion: base.descripcion,
+        vineta: base.vineta,
+        ...(cleanIds !== undefined ? { estudianteIds: cleanIds } : {}),
+        ...(finalAudit ? { actualizadoPor: finalAudit } : {}),
+      };
+    });
+    return { stampedList, nextIndAudit };
+  };
+
   const handleSaveExtraIndicatorsBank = async (
     materia: MateriaExtraacademica,
     grado: GradoEscolar,
@@ -1893,6 +2176,7 @@ export default function App() {
     }
     if (
       session.role !== 'admin' &&
+      session.role !== 'supervisor' &&
       (session.role !== 'extraacademica' ||
         session.materiaExtraacademica !== materia)
     ) {
@@ -1902,20 +2186,19 @@ export default function App() {
       };
     }
 
-    const normalizedBank: IndicadorBase[] = nextBank.map((base) => {
-      const cleanIds = normalizeEstudianteIds(base.estudianteIds);
-      return cleanIds !== undefined
-        ? { ...base, area: materia, estudianteIds: cleanIds }
-        : {
-            id: base.id,
-            area: materia,
-            descripcion: base.descripcion,
-            vineta: base.vineta,
-          };
-    });
-
     const prev = schoolStateRef.current;
     const prevAll = prev.extraacademicaIndicadoresBanco ?? {};
+    const prevList = prevAll[materia]?.[grado] ?? [];
+    const mappedWithMateria: IndicadorBase[] = nextBank.map((base) => ({
+      ...base,
+      area: materia,
+    }));
+    const { stampedList: normalizedBank, nextIndAudit } = stampBankWithAudit(
+      prevList,
+      mappedWithMateria,
+      prev.auditoriaActualizaciones?.indicadoresBanco ?? {}
+    );
+
     const nextBanco: ExtraacademicaIndicadoresBanco = {
       ...prevAll,
       [materia]: {
@@ -1927,6 +2210,10 @@ export default function App() {
     const nextState: SchoolDatabaseState = {
       ...prev,
       extraacademicaIndicadoresBanco: nextBanco,
+      auditoriaActualizaciones: {
+        ...(prev.auditoriaActualizaciones ?? {}),
+        indicadoresBanco: nextIndAudit,
+      },
     };
     schoolStateRef.current = nextState;
     setSchoolState(nextState);
@@ -1945,6 +2232,7 @@ export default function App() {
           setSupabaseSyncError(msg);
           return { ok: false, error: msg };
         }
+        await pushLatestAuditoriaIfReady();
         setSupabaseSyncError(null);
         return { ok: true };
       },
@@ -1968,6 +2256,7 @@ export default function App() {
     if (!session) return { ok: false };
     if (
       session.role !== 'admin' &&
+      session.role !== 'supervisor' &&
       (session.role !== 'extraacademica' ||
         session.materiaExtraacademica !== materia)
     ) {
@@ -2005,6 +2294,8 @@ export default function App() {
       return { ok: false, duplicates };
     }
 
+    const actor = buildAuditActor('Indicador creado');
+    const nextIndAudit = { ...(prev.auditoriaActualizaciones?.indicadoresBanco ?? {}) };
     const nextMateriaMap: Partial<Record<GradoEscolar, IndicadorBase[]>> = {
       ...prevMateriaMap,
     };
@@ -2018,7 +2309,11 @@ export default function App() {
         ...(scopedStudentIds !== undefined
           ? { estudianteIds: scopedStudentIds }
           : {}),
+        ...(actor ? { actualizadoPor: actor } : {}),
       };
+      if (actor) {
+        nextIndAudit[newItem.id] = actor;
+      }
       nextMateriaMap[grado] = [...currentList, newItem];
     });
 
@@ -2030,6 +2325,10 @@ export default function App() {
     const nextState: SchoolDatabaseState = {
       ...prev,
       extraacademicaIndicadoresBanco: nextBanco,
+      auditoriaActualizaciones: {
+        ...(prev.auditoriaActualizaciones ?? {}),
+        indicadoresBanco: nextIndAudit,
+      },
     };
     schoolStateRef.current = nextState;
     setSchoolState(nextState);
@@ -2048,6 +2347,7 @@ export default function App() {
           setSupabaseSyncError(msg);
           return { ok: false, error: msg };
         }
+        await pushLatestAuditoriaIfReady();
         setSupabaseSyncError(null);
         return { ok: true };
       },
@@ -2068,7 +2368,9 @@ export default function App() {
   ) => {
     if (
       !session ||
-      (session.role !== 'admin' && session.role !== 'extraacademica')
+      (session.role !== 'admin' &&
+        session.role !== 'supervisor' &&
+        session.role !== 'extraacademica')
     ) {
       return;
     }
@@ -2101,9 +2403,29 @@ export default function App() {
       nextEvals[studentId] = prevStudentMap;
     }
 
+    const evalActor = buildAuditActor(
+      nivel ? `Estimación: ${nivel}` : 'Estimación limpiada'
+    );
+    const boletaActor = buildAuditActor('Evaluación extraacadémica');
+
     const nextState: SchoolDatabaseState = {
       ...prev,
       extraacademicaEvaluaciones: nextEvals,
+      ...(evalActor && boletaActor
+        ? {
+            auditoriaActualizaciones: {
+              ...(prev.auditoriaActualizaciones ?? {}),
+              indicadoresEvaluados: {
+                ...(prev.auditoriaActualizaciones?.indicadoresEvaluados ?? {}),
+                [`${studentId}::${indicadorId}`]: evalActor,
+              },
+              boletas: {
+                ...(prev.auditoriaActualizaciones?.boletas ?? {}),
+                [studentId]: boletaActor,
+              },
+            },
+          }
+        : {}),
     };
     schoolStateRef.current = nextState;
     setSchoolState(nextState);
@@ -2126,6 +2448,7 @@ export default function App() {
           setSupabaseSyncError(msg);
           return { ok: false, error: msg };
         }
+        await pushLatestAuditoriaIfReady();
         setSupabaseSyncError(null);
         return { ok: true };
       },
@@ -2143,9 +2466,11 @@ export default function App() {
     const trimmed = newName.trim();
     if (!trimmed) return;
 
+    const actor = buildAuditActor('Nombre de docente actualizado');
     setSession((prev) => (prev ? { ...prev, displayName: trimmed } : prev));
     const prev = schoolStateRef.current;
     const touchedMaestras: Maestra[] = [];
+    const nextMaestrasAudit = { ...(prev.auditoriaActualizaciones?.maestras ?? {}) };
     const nextMaestras = prev.maestras.map((m) => {
       const sharesGrade = getMaestraGrados(m).some((g) =>
         allowedGrados.includes(g)
@@ -2153,12 +2478,14 @@ export default function App() {
       if ((session.maestraId && m.id === session.maestraId) || sharesGrade) {
         const updated = { ...m, nombre: trimmed };
         touchedMaestras.push(updated);
+        if (actor) nextMaestrasAudit[m.id] = actor;
         return updated;
       }
       return m;
     });
 
     const touchedBoletas: BoletaInforme[] = [];
+    const nextBoletasAudit = { ...(prev.auditoriaActualizaciones?.boletas ?? {}) };
     const now = new Date().toISOString();
     const nextBoletas = applyToGradeBoletas
       ? prev.boletas.map((b) => {
@@ -2169,6 +2496,7 @@ export default function App() {
               updatedAt: now,
             };
             touchedBoletas.push(updatedBol);
+            if (actor) nextBoletasAudit[b.estudianteId] = actor;
             return updatedBol;
           }
           return b;
@@ -2179,6 +2507,11 @@ export default function App() {
       ...prev,
       maestras: nextMaestras,
       boletas: nextBoletas,
+      auditoriaActualizaciones: {
+        ...(prev.auditoriaActualizaciones ?? {}),
+        maestras: nextMaestrasAudit,
+        boletas: nextBoletasAudit,
+      },
     };
     schoolStateRef.current = nextState;
     setSchoolState(nextState);
@@ -2211,6 +2544,7 @@ export default function App() {
             return { ok: false, error: msg };
           }
         }
+        await pushLatestAuditoriaIfReady();
         setSupabaseSyncError(null);
         return { ok: true };
       },
@@ -2235,7 +2569,7 @@ export default function App() {
     const allowedGrados = getSessionGrados(session);
 
     const matchesScope = (boletaGrado: GradoEscolar): boolean => {
-      if (session.role === 'admin') {
+      if (session.role === 'admin' || session.role === 'supervisor') {
         return targetGrado === 'Todos' || boletaGrado === targetGrado;
       }
       if (targetGrado !== 'Todos' && allowedGrados.includes(targetGrado)) {
@@ -2246,10 +2580,13 @@ export default function App() {
 
     const prev = schoolStateRef.current;
     const now = new Date().toISOString();
+    const actor = buildAuditActor('Encabezado y proyecto del grado');
     const touchedIds = new Set<string>();
+    const nextBoletasAudit = { ...(prev.auditoriaActualizaciones?.boletas ?? {}) };
     const nextBoletas = prev.boletas.map((b) => {
       if (matchesScope(b.grado)) {
         touchedIds.add(b.id);
+        if (actor) nextBoletasAudit[b.estudianteId] = actor;
         return {
           ...b,
           titulo: defaults.titulo,
@@ -2264,6 +2601,10 @@ export default function App() {
     const nextState: SchoolDatabaseState = {
       ...prev,
       boletas: nextBoletas,
+      auditoriaActualizaciones: {
+        ...(prev.auditoriaActualizaciones ?? {}),
+        boletas: nextBoletasAudit,
+      },
     };
     schoolStateRef.current = nextState;
     setSchoolState(nextState);
@@ -2289,6 +2630,7 @@ export default function App() {
           setSupabaseSyncError(msg);
           return { ok: false, error: msg };
         }
+        await pushLatestAuditoriaIfReady();
         setSupabaseSyncError(null);
         return { ok: true };
       },
@@ -2306,7 +2648,7 @@ export default function App() {
     if (!cleanFecha) return;
 
     const matchesScope = (boletaGrado: GradoEscolar): boolean => {
-      if (session.role === 'admin') {
+      if (session.role === 'admin' || session.role === 'supervisor') {
         return targetGrado === 'Todos' || boletaGrado === targetGrado;
       }
       if (targetGrado !== 'Todos' && allowedGrados.includes(targetGrado)) {
@@ -2317,7 +2659,9 @@ export default function App() {
 
     const prev = schoolStateRef.current;
     const now = new Date().toISOString();
+    const actor = buildAuditActor(`Fecha de entrega: ${cleanFecha}`);
     const touchedBoletas: BoletaInforme[] = [];
+    const nextBoletasAudit = { ...(prev.auditoriaActualizaciones?.boletas ?? {}) };
     const nextBoletas = prev.boletas.map((b) => {
       if (matchesScope(b.grado)) {
         const updatedBol: BoletaInforme = {
@@ -2326,6 +2670,7 @@ export default function App() {
           updatedAt: now,
         };
         touchedBoletas.push(updatedBol);
+        if (actor) nextBoletasAudit[b.estudianteId] = actor;
         return updatedBol;
       }
       return b;
@@ -2334,6 +2679,10 @@ export default function App() {
     const nextState: SchoolDatabaseState = {
       ...prev,
       boletas: nextBoletas,
+      auditoriaActualizaciones: {
+        ...(prev.auditoriaActualizaciones ?? {}),
+        boletas: nextBoletasAudit,
+      },
     };
     schoolStateRef.current = nextState;
     setSchoolState(nextState);
@@ -2353,6 +2702,7 @@ export default function App() {
           setSupabaseSyncError(msg);
           return { ok: false, error: msg };
         }
+        await pushLatestAuditoriaIfReady();
         setSupabaseSyncError(null);
         return { ok: true };
       },
@@ -2455,6 +2805,13 @@ export default function App() {
               }
             }
 
+            if (latest.auditoriaActualizaciones) {
+              await pushAuditoriaActualizacionesToSupabase(
+                supabaseConfig,
+                latest.auditoriaActualizaciones
+              );
+            }
+
             lastError = undefined;
             setSupabaseSyncError(null);
           }
@@ -2478,19 +2835,15 @@ export default function App() {
       return { ok: false, error: 'Sin permisos para editar indicadores de este grado.' };
     }
 
-    const normalizedBank: IndicadorBase[] = nextBank.map((base) => {
-      const cleanIds = normalizeEstudianteIds(base.estudianteIds);
-      return cleanIds !== undefined
-        ? { ...base, estudianteIds: cleanIds }
-        : {
-            id: base.id,
-            area: base.area,
-            descripcion: base.descripcion,
-            vineta: base.vineta,
-          };
-    });
-
     const prev = schoolStateRef.current;
+    const currentBankMap = buildGradeIndicatorsMap(prev);
+    const prevGradeList = currentBankMap[grado] ?? [];
+    const { stampedList: normalizedBank, nextIndAudit } = stampBankWithAudit(
+      prevGradeList,
+      nextBank,
+      prev.auditoriaActualizaciones?.indicadoresBanco ?? {}
+    );
+
     const now = new Date().toISOString();
     const nextBoletas = prev.boletas.map((b) => {
       if (b.grado !== grado) return b;
@@ -2524,7 +2877,7 @@ export default function App() {
     });
 
     const nextBanco: Partial<Record<GradoEscolar, IndicadorBase[]>> = {
-      ...buildGradeIndicatorsMap(prev),
+      ...currentBankMap,
       [grado]: normalizedBank,
     };
 
@@ -2532,6 +2885,10 @@ export default function App() {
       ...prev,
       indicadoresBanco: nextBanco,
       boletas: nextBoletas,
+      auditoriaActualizaciones: {
+        ...(prev.auditoriaActualizaciones ?? {}),
+        indicadoresBanco: nextIndAudit,
+      },
     };
     schoolStateRef.current = nextState;
     setSchoolState(nextState);
@@ -2569,6 +2926,7 @@ export default function App() {
     }
 
     const prev = schoolStateRef.current;
+    const actor = buildAuditActor('Orden de indicadores del grado');
     const nextOrdenMap: Partial<Record<GradoEscolar, string[]>> = {
       ...(prev.indicadoresOrdenPorGrado ?? {}),
       [grado]: orderedIds,
@@ -2588,14 +2946,17 @@ export default function App() {
         gradeBankChanged = true;
         const normalizedBank: IndicadorBase[] = nextGradeBank.map((base) => {
           const cleanIds = normalizeEstudianteIds(base.estudianteIds);
-          return cleanIds !== undefined
-            ? { ...base, estudianteIds: cleanIds }
-            : {
-                id: base.id,
-                area: base.area,
-                descripcion: base.descripcion,
-                vineta: base.vineta,
-              };
+          const preservedAudit =
+            base.actualizadoPor ??
+            prevGradeBank.find((p) => p.id === base.id)?.actualizadoPor;
+          return {
+            id: base.id,
+            area: base.area,
+            descripcion: base.descripcion,
+            vineta: base.vineta,
+            ...(cleanIds !== undefined ? { estudianteIds: cleanIds } : {}),
+            ...(preservedAudit ? { actualizadoPor: preservedAudit } : {}),
+          };
         });
 
         const now = new Date().toISOString();
@@ -2642,6 +3003,17 @@ export default function App() {
         ? { indicadoresBanco: nextBanco, boletas: nextBoletas }
         : {}),
       indicadoresOrdenPorGrado: nextOrdenMap,
+      ...(actor
+        ? {
+            auditoriaActualizaciones: {
+              ...(prev.auditoriaActualizaciones ?? {}),
+              ordenPorGrado: {
+                ...(prev.auditoriaActualizaciones?.ordenPorGrado ?? {}),
+                [grado]: actor,
+              },
+            },
+          }
+        : {}),
     };
     schoolStateRef.current = nextState;
     setSchoolState(nextState);
@@ -2667,6 +3039,7 @@ export default function App() {
           setSupabaseSyncError(msg);
           return { ok: false, error: msg };
         }
+        await pushLatestAuditoriaIfReady();
         setSupabaseSyncError(null);
         return { ok: true };
       },
@@ -2710,9 +3083,26 @@ export default function App() {
       nextPorEstudiante[studentId] = orderedIds;
     }
 
+    const actor = buildAuditActor(
+      orderedIds === null || orderedIds.length === 0
+        ? 'Orden restaurado al grado'
+        : 'Orden personalizado de boleta'
+    );
+
     const nextState: SchoolDatabaseState = {
       ...prev,
       indicadoresOrdenPorEstudiante: nextPorEstudiante,
+      ...(actor
+        ? {
+            auditoriaActualizaciones: {
+              ...(prev.auditoriaActualizaciones ?? {}),
+              ordenPorEstudiante: {
+                ...(prev.auditoriaActualizaciones?.ordenPorEstudiante ?? {}),
+                [studentId]: actor,
+              },
+            },
+          }
+        : {}),
     };
     schoolStateRef.current = nextState;
     setSchoolState(nextState);
@@ -2732,6 +3122,7 @@ export default function App() {
           setSupabaseSyncError(msg);
           return { ok: false, error: msg };
         }
+        await pushLatestAuditoriaIfReady();
         setSupabaseSyncError(null);
         return { ok: true };
       },
@@ -2788,6 +3179,8 @@ export default function App() {
     }
 
     const now = new Date().toISOString();
+    const actor = buildAuditActor('Indicador creado');
+    const nextIndAudit = { ...(prev.auditoriaActualizaciones?.indicadoresBanco ?? {}) };
     const newItemByGrade = new Map<GradoEscolar, IndicadorBase>();
     const nextBanco: Partial<Record<GradoEscolar, IndicadorBase[]>> = {
       ...currentBankMap,
@@ -2803,7 +3196,11 @@ export default function App() {
         ...(scopedStudentIds !== undefined
           ? { estudianteIds: scopedStudentIds }
           : {}),
+        ...(actor ? { actualizadoPor: actor } : {}),
       };
+      if (actor) {
+        nextIndAudit[newItem.id] = actor;
+      }
       newItemByGrade.set(grado, newItem);
       nextBanco[grado] = [...currentList, newItem];
     });
@@ -2842,6 +3239,10 @@ export default function App() {
       ...prev,
       indicadoresBanco: nextBanco,
       boletas: nextBoletas,
+      auditoriaActualizaciones: {
+        ...(prev.auditoriaActualizaciones ?? {}),
+        indicadoresBanco: nextIndAudit,
+      },
     };
     schoolStateRef.current = nextState;
     setSchoolState(nextState);
@@ -2869,12 +3270,29 @@ export default function App() {
       return;
     }
     const prev = schoolStateRef.current;
+    const estActor = buildAuditActor('Estudiante registrado');
+    const bolActor = buildAuditActor('Boleta inicializada');
     const nextState: SchoolDatabaseState = {
       ...prev,
       estudiantes: [...prev.estudiantes, student].sort(
         compareEstudiantesByGradoAndName
       ),
       boletas: [...prev.boletas, boleta],
+      ...(estActor && bolActor
+        ? {
+            auditoriaActualizaciones: {
+              ...(prev.auditoriaActualizaciones ?? {}),
+              estudiantes: {
+                ...(prev.auditoriaActualizaciones?.estudiantes ?? {}),
+                [student.id]: estActor,
+              },
+              boletas: {
+                ...(prev.auditoriaActualizaciones?.boletas ?? {}),
+                [student.id]: bolActor,
+              },
+            },
+          }
+        : {}),
     };
     schoolStateRef.current = nextState;
     setSchoolState(nextState);
@@ -2897,12 +3315,58 @@ export default function App() {
       return;
     }
     const prev = schoolStateRef.current;
+    const prevStudent = prev.estudiantes.find((e) => e.id === student.id);
+    const changedFields: string[] = [];
+    if (prevStudent) {
+      if (prevStudent.nombres !== student.nombres) changedFields.push('Nombres');
+      if (prevStudent.apellidos !== student.apellidos) changedFields.push('Apellidos');
+      if (prevStudent.grado !== student.grado) changedFields.push('Grado');
+      if ((prevStudent.seccion ?? 'A') !== (student.seccion ?? 'A')) {
+        changedFields.push('Sección');
+      }
+      if (
+        (prevStudent.tipoCedula ?? 'C.E.') !== (student.tipoCedula ?? 'C.E.') ||
+        (prevStudent.cedulaEscolar ?? '') !== (student.cedulaEscolar ?? '')
+      ) {
+        changedFields.push('Cédula');
+      }
+      if ((prevStudent.sexo ?? '') !== (student.sexo ?? '')) {
+        changedFields.push('Sexo');
+      }
+      if (prevStudent.edad !== student.edad) changedFields.push('Edad');
+      if (prevStudent.lugarNacimiento !== student.lugarNacimiento) {
+        changedFields.push('Lugar nac.');
+      }
+      if (prevStudent.fechaNacimiento !== student.fechaNacimiento) {
+        changedFields.push('Fecha nac.');
+      }
+      if (prevStudent.representante !== student.representante) {
+        changedFields.push('Representante');
+      }
+    }
+    const detalle =
+      changedFields.length > 0
+        ? `Datos: ${changedFields.slice(0, 3).join(', ')}${changedFields.length > 3 ? '...' : ''}`
+        : 'Datos del estudiante';
+    const estActor = buildAuditActor(detalle);
+
     const nextStudents = prev.estudiantes
       .map((e) => (e.id === student.id ? student : e))
       .sort(compareEstudiantesByGradoAndName);
     const nextState: SchoolDatabaseState = {
       ...prev,
       estudiantes: nextStudents,
+      ...(estActor
+        ? {
+            auditoriaActualizaciones: {
+              ...(prev.auditoriaActualizaciones ?? {}),
+              estudiantes: {
+                ...(prev.auditoriaActualizaciones?.estudiantes ?? {}),
+                [student.id]: estActor,
+              },
+            },
+          }
+        : {}),
     };
     schoolStateRef.current = nextState;
     setSchoolState(nextState);
@@ -2923,12 +3387,77 @@ export default function App() {
     }
     const stamped = { ...boleta, updatedAt: new Date().toISOString() };
     const prev = schoolStateRef.current;
+    const prevBoleta = prev.boletas.find((b) => b.id === stamped.id);
+
+    const nextIndEvalAudit = {
+      ...(prev.auditoriaActualizaciones?.indicadoresEvaluados ?? {}),
+    };
+    let evalChanged = false;
+    stamped.indicadores.forEach((ind) => {
+      const prevInd = prevBoleta?.indicadores.find((p) => p.id === ind.id);
+      const prevNivel = prevInd?.nivel ?? '';
+      const nextNivel = ind.nivel ?? '';
+      if (prevNivel !== nextNivel) {
+        evalChanged = true;
+        const indActor = buildAuditActor(
+          nextNivel ? `Estimación: ${nextNivel}` : 'Estimación limpiada'
+        );
+        if (indActor) {
+          nextIndEvalAudit[`${stamped.estudianteId}::${ind.id}`] = indActor;
+        }
+      }
+    });
+
+    const headerChanged: string[] = [];
+    if (prevBoleta) {
+      if ((prevBoleta.recomendaciones ?? '') !== (stamped.recomendaciones ?? '')) {
+        headerChanged.push('Observaciones');
+      }
+      if ((prevBoleta.fechaEntrega ?? '') !== (stamped.fechaEntrega ?? '')) {
+        headerChanged.push('Fecha de entrega');
+      }
+      if ((prevBoleta.titulo ?? '') !== (stamped.titulo ?? '')) {
+        headerChanged.push('Título');
+      }
+      if (
+        (prevBoleta.proyectoAprendizaje ?? '') !==
+        (stamped.proyectoAprendizaje ?? '')
+      ) {
+        headerChanged.push('Proyecto');
+      }
+      if ((prevBoleta.docenteNombre ?? '') !== (stamped.docenteNombre ?? '')) {
+        headerChanged.push('Docente');
+      }
+    }
+
+    const boletaDetalle =
+      evalChanged && headerChanged.length === 0
+        ? 'Evaluación de indicadores'
+        : headerChanged.length > 0 && evalChanged
+          ? `${headerChanged.join(', ')} y evaluación`
+          : headerChanged.length > 0
+            ? headerChanged.join(', ')
+            : 'Datos de boleta';
+
+    const boletaActor = buildAuditActor(boletaDetalle);
     const nextBoletas = prev.boletas.map((b) =>
       b.id === stamped.id ? stamped : b
     );
     const nextState: SchoolDatabaseState = {
       ...prev,
       boletas: nextBoletas,
+      ...(boletaActor
+        ? {
+            auditoriaActualizaciones: {
+              ...(prev.auditoriaActualizaciones ?? {}),
+              indicadoresEvaluados: nextIndEvalAudit,
+              boletas: {
+                ...(prev.auditoriaActualizaciones?.boletas ?? {}),
+                [stamped.estudianteId]: boletaActor,
+              },
+            },
+          }
+        : {}),
     };
     schoolStateRef.current = nextState;
     setSchoolState(nextState);
@@ -3136,10 +3665,12 @@ export default function App() {
       extraacademicaIndicadoresBanco: {},
       extraacademicaEvaluaciones: {},
       instrumentosEvaluacion: [],
+      auditoriaActualizaciones: {},
       maestras: options.includeMaestras ? [] : prev.maestras,
       profesoresExtraacademica: options.includeMaestras
         ? []
         : prev.profesoresExtraacademica ?? [],
+      supervisores: options.includeMaestras ? [] : prev.supervisores ?? [],
     };
     schoolStateRef.current = nextState;
     setSchoolState(nextState);
@@ -3253,6 +3784,12 @@ export default function App() {
                   : isRemoteEmpty
                     ? []
                     : prev.profesoresExtraacademica ?? [],
+              supervisores:
+                fetched.supervisores !== undefined
+                  ? fetched.supervisores
+                  : isRemoteEmpty
+                    ? []
+                    : prev.supervisores ?? [],
               extraacademicaIndicadoresBanco:
                 fetched.extraacademicaIndicadoresBanco !== undefined
                   ? fetched.extraacademicaIndicadoresBanco
@@ -3281,6 +3818,12 @@ export default function App() {
                 fetched.instrumentosEvaluacion !== undefined
                   ? fetched.instrumentosEvaluacion
                   : prev.instrumentosEvaluacion ?? [],
+              auditoriaActualizaciones:
+                fetched.auditoriaActualizaciones !== undefined
+                  ? fetched.auditoriaActualizaciones
+                  : isRemoteEmpty
+                    ? {}
+                    : prev.auditoriaActualizaciones ?? {},
             },
             starterTemplates[0]
           )
@@ -3603,12 +4146,45 @@ export default function App() {
       compareEstudiantesByGradoAndName
     );
 
+    const importActor = buildAuditActor('Importación PDF (Nóminas)');
+    const nextEstAudit = {
+      ...(schoolStateRef.current.auditoriaActualizaciones?.estudiantes ?? {}),
+    };
+    const nextBolAudit = {
+      ...(schoolStateRef.current.auditoriaActualizaciones?.boletas ?? {}),
+    };
+    const nextMaeAudit = {
+      ...(schoolStateRef.current.auditoriaActualizaciones?.maestras ?? {}),
+    };
+    if (importActor) {
+      touchedStudentsAndBoletas.forEach(({ est }) => {
+        nextEstAudit[est.id] = importActor;
+        nextBolAudit[est.id] = importActor;
+      });
+      touchedTeachersById.forEach((m) => {
+        nextMaeAudit[m.id] = importActor;
+      });
+    }
+
     const nextSchoolState: SchoolDatabaseState = {
       ...schoolStateRef.current,
       configuracionPlantel: nextPlantel,
       maestras: sortedMaestras,
       estudiantes: sortedEstudiantes,
       boletas: nextBoletas,
+      ...(importActor
+        ? {
+            auditoriaActualizaciones: {
+              ...(schoolStateRef.current.auditoriaActualizaciones ?? {}),
+              ...(payload.updateAnioEscolar || payload.updatePlantelInfo
+                ? { plantel: importActor }
+                : {}),
+              estudiantes: nextEstAudit,
+              boletas: nextBolAudit,
+              maestras: nextMaeAudit,
+            },
+          }
+        : {}),
     };
 
     schoolStateRef.current = nextSchoolState;
@@ -3656,6 +4232,8 @@ export default function App() {
             'No se pudo confirmar el guardado completo en Supabase.',
         };
       }
+
+      await pushLatestAuditoriaIfReady();
 
       return {
         addedCount,
@@ -3737,6 +4315,22 @@ export default function App() {
     }
   };
 
+  const getNextInsertYMm = (fallbackTopMm: number): number => {
+    if (selectedElement) {
+      return roundMm(
+        selectedElement.yMm + getElementVisualHeightMm(selectedElement) + 1.5
+      );
+    }
+    if (doc.elements.length === 0) {
+      return roundMm(fallbackTopMm);
+    }
+    const maxBottom = doc.elements.reduce(
+      (maxB, el) => Math.max(maxB, el.yMm + getElementVisualHeightMm(el)),
+      fallbackTopMm
+    );
+    return roundMm(maxBottom + 1.5);
+  };
+
   const handleInsertText = () => {
     const id = `txt_${Date.now()}`;
     const newEl: TextElement = {
@@ -3744,7 +4338,7 @@ export default function App() {
       type: 'text',
       name: 'Cuadro de texto',
       xMm: doc.page.margins.left,
-      yMm: doc.page.margins.top + (doc.elements.length % 5) * 10,
+      yMm: getNextInsertYMm(doc.page.margins.top),
       widthMm: 85,
       heightMm: 16,
       content: 'Escribe aquí o inserta un {{campo}}',
@@ -3771,7 +4365,7 @@ export default function App() {
       type: 'image',
       name: 'Imagen',
       xMm: doc.page.margins.left,
-      yMm: doc.page.margins.top,
+      yMm: getNextInsertYMm(doc.page.margins.top),
       widthMm: 36,
       heightMm: 28,
       src: '',
@@ -3808,7 +4402,7 @@ export default function App() {
       type: 'table',
       name: 'Tabla',
       xMm: doc.page.margins.left,
-      yMm: doc.page.margins.top + 30,
+      yMm: getNextInsertYMm(doc.page.margins.top + 30),
       widthMm: 150,
       heightMm: 25,
       columnWidthsMm: [60, 45, 45],
@@ -3849,7 +4443,7 @@ export default function App() {
       type: 'line',
       name: 'Línea divisoria',
       xMm: doc.page.margins.left,
-      yMm: doc.page.margins.top + 25,
+      yMm: getNextInsertYMm(doc.page.margins.top + 25),
       widthMm: 140,
       heightMm: 0.5,
       strokeColor: '#0F172A',
@@ -3871,7 +4465,7 @@ export default function App() {
       type: 'rect',
       name: 'Recuadro',
       xMm: doc.page.margins.left,
-      yMm: doc.page.margins.top + 15,
+      yMm: getNextInsertYMm(doc.page.margins.top + 15),
       widthMm: 90,
       heightMm: 30,
       strokeColor: '#334155',
@@ -3925,7 +4519,7 @@ export default function App() {
       type: 'text',
       name: `Campo ${fieldName}`,
       xMm: doc.page.margins.left,
-      yMm: doc.page.margins.top + (doc.elements.length % 6) * 10,
+      yMm: getNextInsertYMm(doc.page.margins.top),
       widthMm: 70,
       heightMm: 10,
       content: token,
@@ -4341,6 +4935,12 @@ export default function App() {
                       : isRemoteEmpty
                         ? []
                         : prev.profesoresExtraacademica ?? [],
+                  supervisores:
+                    fetched.supervisores !== undefined
+                      ? fetched.supervisores
+                      : isRemoteEmpty
+                        ? []
+                        : prev.supervisores ?? [],
                   extraacademicaIndicadoresBanco:
                     fetched.extraacademicaIndicadoresBanco !== undefined
                       ? fetched.extraacademicaIndicadoresBanco
@@ -4449,6 +5049,12 @@ export default function App() {
                       : isRemoteEmpty
                         ? []
                         : prev.profesoresExtraacademica ?? [],
+                  supervisores:
+                    fetched.supervisores !== undefined
+                      ? fetched.supervisores
+                      : isRemoteEmpty
+                        ? []
+                        : prev.supervisores ?? [],
                   extraacademicaIndicadoresBanco:
                     fetched.extraacademicaIndicadoresBanco !== undefined
                       ? fetched.extraacademicaIndicadoresBanco
@@ -4535,7 +5141,132 @@ export default function App() {
       }
     }
 
+    let supCandidates = schoolStateRef.current.supervisores ?? [];
+    const matchSupervisor = (list: Supervisor[]): Supervisor | undefined =>
+      list.find((s) => {
+        const sRaw = s.usuario.trim().toLowerCase();
+        const sNorm = normalizeTeacherUsername(s.usuario);
+        return sRaw === clean || (Boolean(normInput) && sNorm === normInput);
+      });
+
     if (!foundExtra) {
+      let foundSupervisor = matchSupervisor(supCandidates);
+
+      if (supabaseReady && (!foundSupervisor || !foundSupervisor.activa)) {
+        const remoteSupRes = await fetchSupervisoresFromSupabase(supabaseConfig);
+        if (
+          remoteSupRes.ok &&
+          remoteSupRes.supervisores &&
+          remoteSupRes.supervisores.length > 0
+        ) {
+          const normalizedSups = normalizeExistingSupervisoresSafe(
+            remoteSupRes.supervisores,
+            candidateList,
+            extraCandidates,
+            configuredAdminUser
+          );
+          supCandidates = normalizedSups;
+          foundSupervisor = matchSupervisor(supCandidates);
+          setSchoolState((prev) => ({
+            ...prev,
+            supervisores: normalizedSups,
+          }));
+        }
+      }
+
+      if (foundSupervisor) {
+        if (!foundSupervisor.activa) {
+          return {
+            ok: false,
+            error:
+              'Tu cuenta de supervisor está inactiva en este momento. Contacta al Administrador del plantel.',
+          };
+        }
+
+        if (supabaseReady) {
+          const res = await fetchSchoolStateFromSupabase(
+            supabaseConfig,
+            starterTemplates[0]
+          );
+          if (res.ok && res.state) {
+            const fetched = res.state;
+            setSchoolState((prev) => {
+              const isRemoteEmpty =
+                fetched.estudiantes.length === 0 &&
+                fetched.boletas.length === 0 &&
+                fetched.maestras.length === 0;
+              const next = reconcileBoletasWithIndicadoresBanco(
+                migrateLegacySchoolState(
+                  {
+                    ...fetched,
+                    indicadoresBanco:
+                      fetched.indicadoresBanco !== undefined
+                        ? fetched.indicadoresBanco
+                        : fetched.boletas.length === 0
+                          ? {}
+                          : undefined,
+                    profesoresExtraacademica:
+                      fetched.profesoresExtraacademica !== undefined
+                        ? fetched.profesoresExtraacademica
+                        : isRemoteEmpty
+                          ? []
+                          : prev.profesoresExtraacademica ?? [],
+                    supervisores:
+                      fetched.supervisores !== undefined
+                        ? fetched.supervisores
+                        : isRemoteEmpty
+                          ? []
+                          : prev.supervisores ?? [],
+                    extraacademicaIndicadoresBanco:
+                      fetched.extraacademicaIndicadoresBanco !== undefined
+                        ? fetched.extraacademicaIndicadoresBanco
+                        : fetched.estudiantes.length === 0 &&
+                            fetched.boletas.length === 0
+                          ? {}
+                          : prev.extraacademicaIndicadoresBanco ?? {},
+                    extraacademicaEvaluaciones:
+                      fetched.extraacademicaEvaluaciones !== undefined
+                        ? fetched.extraacademicaEvaluaciones
+                        : fetched.estudiantes.length === 0 &&
+                            fetched.boletas.length === 0
+                          ? {}
+                          : prev.extraacademicaEvaluaciones ?? {},
+                    indicadoresOrdenPorGrado:
+                      fetched.indicadoresOrdenPorGrado !== undefined
+                        ? fetched.indicadoresOrdenPorGrado
+                        : isRemoteEmpty
+                          ? {}
+                          : prev.indicadoresOrdenPorGrado ?? {},
+                    indicadoresOrdenPorEstudiante:
+                      fetched.indicadoresOrdenPorEstudiante !== undefined
+                        ? fetched.indicadoresOrdenPorEstudiante
+                        : isRemoteEmpty
+                          ? {}
+                          : prev.indicadoresOrdenPorEstudiante ?? {},
+                    instrumentosEvaluacion:
+                      fetched.instrumentosEvaluacion !== undefined
+                        ? fetched.instrumentosEvaluacion
+                        : prev.instrumentosEvaluacion ?? [],
+                  },
+                  starterTemplates[0]
+                )
+              );
+              schoolStateRef.current = next;
+              return next;
+            });
+          }
+        }
+
+        resetSessionWorkspace({
+          role: 'supervisor',
+          displayName: foundSupervisor.nombre,
+          usuario: foundSupervisor.usuario,
+          grado: null,
+          supervisorId: foundSupervisor.id,
+        });
+        return { ok: true };
+      }
+
       return {
         ok: false,
         error:
@@ -4579,6 +5310,12 @@ export default function App() {
                     : isRemoteEmpty
                       ? []
                       : prev.profesoresExtraacademica ?? [],
+                supervisores:
+                  fetched.supervisores !== undefined
+                    ? fetched.supervisores
+                    : isRemoteEmpty
+                      ? []
+                      : prev.supervisores ?? [],
                 extraacademicaIndicadoresBanco:
                   fetched.extraacademicaIndicadoresBanco !== undefined
                     ? fetched.extraacademicaIndicadoresBanco
@@ -4636,7 +5373,9 @@ export default function App() {
   }
 
   const visibleStudentsCount =
-    session.role === 'admin' || session.role === 'extraacademica'
+    session.role === 'admin' ||
+    session.role === 'supervisor' ||
+    session.role === 'extraacademica'
       ? schoolState.estudiantes.length
       : schoolState.estudiantes.filter((e) =>
           hasSessionGradeAccess(session, e.grado)
@@ -4680,7 +5419,7 @@ export default function App() {
       return;
     }
     if (
-      session.role === 'teacher' &&
+      session.role !== 'admin' &&
       (sec === 'plantel_maestras' ||
         sec === 'importar_pdfs' ||
         sec === 'instrumentos_beta')
@@ -4822,7 +5561,7 @@ export default function App() {
               gradeIndicatorsBank={gradeIndicatorsBank}
               activeTemplate={doc}
               activeSection={
-                session.role === 'teacher' &&
+                session.role !== 'admin' &&
                 (schoolSection === 'plantel_maestras' ||
                   schoolSection === 'importar_pdfs' ||
                   schoolSection === 'instrumentos_beta')
@@ -4937,6 +5676,7 @@ export default function App() {
               profesoresExtraacademica={
                 schoolState.profesoresExtraacademica ?? []
               }
+              supervisores={schoolState.supervisores ?? []}
               extraIndicadoresBanco={
                 schoolState.extraacademicaIndicadoresBanco ?? {}
               }
@@ -4955,18 +5695,31 @@ export default function App() {
               onDeleteProfesorExtra={
                 session.role === 'admin' ? handleDeleteProfesorExtra : undefined
               }
+              onSaveSupervisor={
+                session.role === 'admin' ? handleSaveSupervisor : undefined
+              }
+              onDeleteSupervisor={
+                session.role === 'admin' ? handleDeleteSupervisor : undefined
+              }
               onSaveExtraIndicatorsBank={
-                session.role === 'admin'
+                session.role === 'admin' || session.role === 'supervisor'
                   ? handleSaveExtraIndicatorsBank
                   : undefined
               }
               onAddExtraIndicatorToGrades={
-                session.role === 'admin'
+                session.role === 'admin' || session.role === 'supervisor'
                   ? handleAddExtraIndicatorToGrades
                   : undefined
               }
               onUpdateExtraEvaluacion={
-                session.role === 'admin' ? handleUpdateExtraEvaluacion : undefined
+                session.role === 'admin' || session.role === 'supervisor'
+                  ? handleUpdateExtraEvaluacion
+                  : undefined
+              }
+              auditoriaActualizaciones={
+                session.role === 'admin'
+                  ? schoolState.auditoriaActualizaciones
+                  : undefined
               }
             />
           )}
@@ -5185,6 +5938,12 @@ export default function App() {
                       : isRemoteEmpty
                         ? []
                         : prev.profesoresExtraacademica ?? [],
+                  supervisores:
+                    fetched.supervisores !== undefined
+                      ? migrated.supervisores
+                      : isRemoteEmpty
+                        ? []
+                        : prev.supervisores ?? [],
                   extraacademicaIndicadoresBanco:
                     fetched.extraacademicaIndicadoresBanco !== undefined
                       ? fetched.extraacademicaIndicadoresBanco

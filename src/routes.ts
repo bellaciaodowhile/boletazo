@@ -15,6 +15,7 @@ export const APP_ROUTES = {
   boletasEncabezado: '/boletas/encabezado',
   boletasMiPerfil: '/boletas/mi-perfil',
   indicadores: '/indicadores',
+  perfiles: '/perfiles',
   directoraMaestras: '/directora-maestras',
   importarPdfs: '/importar-pdfs',
   instrumentos: '/instrumentos',
@@ -224,7 +225,10 @@ export function parseAppRoute(pathname: string): ParsedRoute {
     };
   }
 
-  if (cleaned === APP_ROUTES.directoraMaestras) {
+  if (
+    cleaned === APP_ROUTES.perfiles ||
+    cleaned === APP_ROUTES.directoraMaestras
+  ) {
     return { kind: 'directora_maestras' };
   }
 
@@ -266,7 +270,7 @@ export function getRouteForWorkspace(
     case 'indicadores':
       return getIndicadoresRoute(grado);
     case 'plantel_maestras':
-      return APP_ROUTES.directoraMaestras;
+      return APP_ROUTES.perfiles;
     case 'importar_pdfs':
       return APP_ROUTES.importarPdfs;
     case 'instrumentos_beta':
@@ -327,7 +331,11 @@ export function sanitizePostLoginRedirect(
     return APP_ROUTES.boletas;
   }
 
-  if (session.role === 'admin' && parsed.kind === 'boletas' && parsed.showTeacherProfilePanel) {
+  if (
+    (session.role === 'admin' || session.role === 'supervisor') &&
+    parsed.kind === 'boletas' &&
+    parsed.showTeacherProfilePanel
+  ) {
     return APP_ROUTES.boletas;
   }
 
@@ -380,7 +388,7 @@ export function getRouteDocumentTitle(
         ? `Indicadores ${parsed.grado} — Boletazo`
         : 'Indicadores — Boletazo';
     case 'directora_maestras':
-      return 'Directora y Maestras — Boletazo';
+      return 'Perfiles — Boletazo';
     case 'importar_pdfs':
       return 'Importar PDFs — Boletazo';
     case 'instrumentos':
@@ -417,6 +425,15 @@ export function loadStoredSession(): UserSession | null {
           grado: parsed.grado ?? null,
           grados: Array.isArray(parsed.grados) ? parsed.grados : undefined,
           maestraId: parsed.maestraId,
+        };
+      }
+      if (parsed.role === 'supervisor') {
+        return {
+          role: 'supervisor',
+          displayName: parsed.displayName,
+          usuario: parsed.usuario,
+          grado: null,
+          supervisorId: parsed.supervisorId,
         };
       }
       if (

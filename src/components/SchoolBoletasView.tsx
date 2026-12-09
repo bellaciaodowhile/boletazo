@@ -8,6 +8,7 @@ import {
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
+  Clock,
   Copy,
   Download,
   Eye,
@@ -25,6 +26,7 @@ import {
   Search,
   Share2,
   ShieldAlert,
+  ShieldCheck,
   Trash2,
   UserCheck,
   UserCog,
@@ -34,6 +36,7 @@ import {
   X,
 } from 'lucide-react';
 import {
+  AuditoriaActualizaciones,
   BoletaInforme,
   ConfiguracionPlantel,
   Estudiante,
@@ -52,7 +55,10 @@ import {
   MateriaExtraacademica,
   NIVELES_INDICADOR,
   ProfesorExtraacademica,
+  RegistroActualizacion,
+  Supervisor,
   TipoCedula,
+  UserRole,
   UserSession,
   WorkspaceSection,
   compareEstudiantesByGradoAndName,
@@ -88,7 +94,7 @@ import {
   BatchPdfImportPayload,
 } from './AdminPdfImportView';
 import { AutoGrowTextarea, stripTextareaLineBreaks } from './AutoGrowTextarea';
-import { BoletaPreviewSheet } from './BoletaPreviewSheet';
+import { BoletaOverflowInfo, BoletaPreviewSheet } from './BoletaPreviewSheet';
 import {
   IndicadorVinetaIcon,
   IndicadorVinetaSelector,
@@ -100,8 +106,10 @@ import {
   normalizeAdminUsername,
   normalizeTeacherUsername,
   suggestUniqueExtraTeacherUsername,
+  suggestUniqueSupervisorUsername,
   suggestUniqueTeacherUsername,
   validateExtraTeacherUsername,
+  validateSupervisorUsername,
   validateTeacherUsername,
 } from '../utils/teacherAccounts';
 
@@ -206,12 +214,17 @@ interface SchoolBoletasViewProps {
     id: string
   ) => Promise<{ ok: boolean; missingTable?: boolean; error?: string }>;
   profesoresExtraacademica?: ProfesorExtraacademica[];
+  supervisores?: Supervisor[];
   extraIndicadoresBanco?: ExtraacademicaIndicadoresBanco;
   extraEvaluaciones?: ExtraacademicaEvaluacionesMap;
   onSaveProfesorExtra?: (
     profesor: ProfesorExtraacademica
   ) => Promise<{ ok: boolean; error?: string }> | void;
   onDeleteProfesorExtra?: (id: string) => void;
+  onSaveSupervisor?: (
+    supervisor: Supervisor
+  ) => Promise<{ ok: boolean; error?: string }> | void;
+  onDeleteSupervisor?: (id: string) => void;
   onSaveExtraIndicatorsBank?: (
     materia: MateriaExtraacademica,
     grado: GradoEscolar,
@@ -241,6 +254,7 @@ interface SchoolBoletasViewProps {
     studentId: string,
     orderedIds: string[] | null
   ) => Promise<{ ok: boolean; error?: string }> | void;
+  auditoriaActualizaciones?: AuditoriaActualizaciones;
 }
 
 function isoDateToSlash(iso: string): string {
@@ -359,6 +373,62 @@ const LiteralCheckGroup: React.FC<{
   );
 };
 
+const AUDIT_ROLE_LABELS: Record<UserRole, string> = {
+  admin: 'Administrador',
+  supervisor: 'Supervisor',
+  teacher: 'Maestra',
+  extraacademica: 'Extraacadémica',
+};
+
+function formatAuditTimestamp(iso?: string): string {
+  if (!iso) return '';
+  try {
+    const date = new Date(iso);
+    if (Number.isNaN(date.getTime())) return '';
+    return date.toLocaleString('es-VE', {
+      day: '2-digit',
+      month: '2-digit',
+      year: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: true,
+    });
+  } catch {
+    return '';
+  }
+}
+
+const AdminAuditInfo: React.FC<{
+  isAdmin: boolean;
+  audit?: RegistroActualizacion;
+  label?: string;
+  className?: string;
+}> = ({ isAdmin, audit, label = 'Última actualización', className = '' }) => {
+  if (!isAdmin || !audit) return null;
+  const formattedDate = formatAuditTimestamp(audit.updatedAt);
+  const roleLabel = AUDIT_ROLE_LABELS[audit.role] ?? audit.role;
+  return (
+    <div
+      className={`flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-slate-600 bg-slate-50 border border-slate-200/90 rounded-md px-2.5 py-1 ${className}`}
+    >
+      <Clock className="w-3 h-3 text-slate-500 shrink-0" />
+      <span className="font-medium text-slate-500">{label}:</span>
+      <strong className="font-semibold text-slate-800">{audit.nombre}</strong>
+      <span className="font-mono-code text-[10px] text-slate-500">
+        @{audit.usuario} · {roleLabel}
+      </span>
+      {audit.detalle && (
+        <span className="text-slate-600">· {audit.detalle}</span>
+      )}
+      {formattedDate && (
+        <span className="text-[10px] text-slate-400 tabular-nums ml-auto">
+          {formattedDate}
+        </span>
+      )}
+    </div>
+  );
+};
+
 export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
   session,
   plantel,
@@ -411,10 +481,13 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
   onSaveInstrumentoEvaluacion,
   onDeleteInstrumentoEvaluacion,
   profesoresExtraacademica = [],
+  supervisores = [],
   extraIndicadoresBanco = {},
   extraEvaluaciones = {},
   onSaveProfesorExtra,
   onDeleteProfesorExtra,
+  onSaveSupervisor,
+  onDeleteSupervisor,
   onSaveExtraIndicatorsBank,
   onAddExtraIndicatorToGrades,
   onUpdateExtraEvaluacion,
@@ -422,18 +495,21 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
   indicadoresOrdenPorEstudiante = {},
   onSaveGradeIndicatorsOrder,
   onSaveStudentIndicatorsOrder,
+  auditoriaActualizaciones,
 }) => {
   const isAdmin = session.role === 'admin';
+  const isSupervisor = session.role === 'supervisor';
+  const canViewAllGrades = isAdmin || isSupervisor;
   const teacherGrados = useMemo(() => getSessionGrados(session), [session]);
-  const isMultiGradeTeacher = !isAdmin && teacherGrados.length > 1;
+  const isMultiGradeTeacher = !canViewAllGrades && teacherGrados.length > 1;
   const isSharedInicialTeacher =
     isMultiGradeTeacher && teacherGrados.every((g) => isInicialNivel(g));
   const teacherScopeLabel = isSharedInicialTeacher
     ? 'Educación Inicial (1er, 2do y 3er Nivel)'
     : teacherGrados.join(', ');
   const availableGradosForUser: GradoEscolar[] = useMemo(
-    () => (isAdmin ? GRADOS_ESCOLARES : teacherGrados),
-    [isAdmin, teacherGrados]
+    () => (canViewAllGrades ? GRADOS_ESCOLARES : teacherGrados),
+    [canViewAllGrades, teacherGrados]
   );
 
   const [mobilePane, setMobilePane] = useState<'alumnos' | 'boleta' | 'documento'>('boleta');
@@ -441,7 +517,7 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
     if (routeGradeFilter && (routeGradeFilter === 'Todos' || availableGradosForUser.includes(routeGradeFilter))) {
       return routeGradeFilter;
     }
-    return isAdmin || isMultiGradeTeacher ? 'Todos' : session.grado ?? '1er Grado';
+    return canViewAllGrades || isMultiGradeTeacher ? 'Todos' : session.grado ?? '1er Grado';
   });
   const [bankGrade, setBankGrade] = useState<GradoEscolar>(() => {
     if (routeBankGrade && availableGradosForUser.includes(routeBankGrade)) {
@@ -453,15 +529,15 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
   const [showNewStudentForm, setShowNewStudentForm] = useState(false);
 
   useEffect(() => {
-    if (!isAdmin && bankAreaMode !== 'general') {
+    if (!canViewAllGrades && bankAreaMode !== 'general') {
       setBankAreaMode('general');
     }
-  }, [isAdmin, bankAreaMode]);
+  }, [canViewAllGrades, bankAreaMode]);
 
   useEffect(() => {
     if (!routeGradeFilter) return;
     if (routeGradeFilter === 'Todos') {
-      if (isAdmin || isMultiGradeTeacher) {
+      if (canViewAllGrades || isMultiGradeTeacher) {
         setGradeFilter('Todos');
       }
       return;
@@ -469,7 +545,7 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
     if (availableGradosForUser.includes(routeGradeFilter)) {
       setGradeFilter(routeGradeFilter);
     }
-  }, [routeGradeFilter, availableGradosForUser, isAdmin, isMultiGradeTeacher]);
+  }, [routeGradeFilter, availableGradosForUser, canViewAllGrades, isMultiGradeTeacher]);
 
   useEffect(() => {
     if (routeBankGrade && availableGradosForUser.includes(routeBankGrade)) {
@@ -494,6 +570,7 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
     }
   };
   const [previewCollapsed, setPreviewCollapsed] = useState(false);
+  const [previewOverflow, setPreviewOverflow] = useState<BoletaOverflowInfo | null>(null);
   const [retryingSync, setRetryingSync] = useState(false);
 
   // Teacher profile editor drawer/panel
@@ -502,7 +579,7 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
 
   // Top panel for shared boleta header/enunciado, proyecto de aprendizaje, and fecha de entrega
   const defaultScopeGrado: GradoEscolar | 'Todos' =
-    isAdmin || isMultiGradeTeacher ? 'Todos' : session.grado ?? '1er Grado';
+    canViewAllGrades || isMultiGradeTeacher ? 'Todos' : session.grado ?? '1er Grado';
   const [headerScopeGrado, setHeaderScopeGrado] = useState<GradoEscolar | 'Todos'>(
     defaultScopeGrado
   );
@@ -518,7 +595,7 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
   const resolveHeaderDefaultsForScope = (scope: GradoEscolar | 'Todos') => {
     const sample =
       scope === 'Todos'
-        ? isAdmin
+        ? canViewAllGrades
           ? boletas[0]
           : boletas.find((b) => hasSessionGradeAccess(session, b.grado)) ?? boletas[0]
         : boletas.find((b) => b.grado === scope) ?? boletas[0];
@@ -633,22 +710,59 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
   const [quickIndPickerExpanded, setQuickIndPickerExpanded] = useState(false);
   const [quickIndFeedback, setQuickIndFeedback] = useState<string | null>(null);
 
+  // Mandatory confirmation modal gate for supervisor mutations + buffered text drafts
+  const [pendingSupervisorConfirm, setPendingSupervisorConfirm] = useState<{
+    title: string;
+    description: string;
+    details?: string[];
+    confirmLabel?: string;
+    danger?: boolean;
+    onConfirm: () => unknown | Promise<unknown>;
+    onCancel?: () => void;
+  } | null>(null);
+  const [supervisorConfirmBusy, setSupervisorConfirmBusy] = useState(false);
+
+  const runWithSupervisorConfirm = (
+    config: {
+      title: string;
+      description: string;
+      details?: string[];
+      confirmLabel?: string;
+      danger?: boolean;
+      onCancel?: () => void;
+    },
+    action: () => unknown | Promise<unknown>
+  ) => {
+    if (!isSupervisor) {
+      void action();
+      return;
+    }
+    setPendingSupervisorConfirm({
+      ...config,
+      onConfirm: action,
+    });
+  };
+
+  const [supStudentDraft, setSupStudentDraft] = useState<Estudiante | null>(null);
+  const [supFechaEntregaDraft, setSupFechaEntregaDraft] = useState<string>('');
+  const [supRecomendacionesDraft, setSupRecomendacionesDraft] = useState<string>('');
+
   const boletaByStudentId = useMemo(
     () => new Map(boletas.map((b) => [b.estudianteId, b])),
     [boletas]
   );
 
-  // Strict grade isolation for teachers (supports shared Educación Inicial levels)
+  // Strict grade isolation for teachers (admin & supervisor can view all grades)
   const roleAccessibleStudents = useMemo(() => {
-    const base = isAdmin
+    const base = canViewAllGrades
       ? estudiantes
       : estudiantes.filter((e) => hasSessionGradeAccess(session, e.grado));
     return [...base].sort(compareEstudiantesByGradoAndName);
-  }, [isAdmin, estudiantes, session]);
+  }, [canViewAllGrades, estudiantes, session]);
 
   const scopedStudents = useMemo(() => {
     const byGrade =
-      (isAdmin || isMultiGradeTeacher) && gradeFilter !== 'Todos'
+      (canViewAllGrades || isMultiGradeTeacher) && gradeFilter !== 'Todos'
         ? roleAccessibleStudents.filter((e) => e.grado === gradeFilter)
         : roleAccessibleStudents;
 
@@ -659,13 +773,26 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
         );
     return filtered;
   }, [
-    isAdmin,
+    canViewAllGrades,
     isMultiGradeTeacher,
     roleAccessibleStudents,
     gradeFilter,
     searchQuery,
     boletaByStudentId,
   ]);
+
+  const maestrasByGrado = useMemo(() => {
+    const map = new Map<GradoEscolar, string[]>();
+    for (const m of maestras) {
+      if (!m.activa) continue;
+      for (const g of getMaestraGrados(m)) {
+        const list = map.get(g) ?? [];
+        if (!list.includes(m.nombre)) list.push(m.nombre);
+        map.set(g, list);
+      }
+    }
+    return map;
+  }, [maestras]);
 
   const prevSelectedStudentIdRef = useRef<string | null>(selectedStudentId);
   useEffect(() => {
@@ -693,6 +820,20 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
         : null,
     [boletas, selectedStudent]
   );
+
+  useEffect(() => {
+    setPreviewOverflow(null);
+    if (!selectedStudent || !selectedBoleta) {
+      setSupStudentDraft(null);
+      setSupFechaEntregaDraft('');
+      setSupRecomendacionesDraft('');
+      return;
+    }
+    setSupStudentDraft({ ...selectedStudent });
+    setSupFechaEntregaDraft(selectedBoleta.fechaEntrega);
+    setSupRecomendacionesDraft(selectedBoleta.recomendaciones);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedStudent?.id, selectedBoleta?.id]);
 
   const selectedBoletaForDocument = useMemo(
     () =>
@@ -790,6 +931,22 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
     Record<string, { type: 'ok' | 'error'; text: string }>
   >({});
 
+  // Supervisors management state (Admin only)
+  const [newSupNombre, setNewSupNombre] = useState('');
+  const [newSupUsuario, setNewSupUsuario] = useState('');
+  const [newSupUsuarioTouched, setNewSupUsuarioTouched] = useState(false);
+  const [supFormFeedback, setSupFormFeedback] = useState<{
+    type: 'ok' | 'error';
+    text: string;
+  } | null>(null);
+  const [editingSupUsuarioById, setEditingSupUsuarioById] = useState<
+    Record<string, string>
+  >({});
+  const [supRowFeedback, setSupRowFeedback] = useState<
+    Record<string, { type: 'ok' | 'error'; text: string }>
+  >({});
+  const [pendingDeleteSupId, setPendingDeleteSupId] = useState<string | null>(null);
+
   const currentAdminUsuario =
     normalizeAdminUsername(plantel.usuarioAdmin ?? '') || DEFAULT_ADMIN_USERNAME;
 
@@ -844,7 +1001,7 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
     if (!newEstNombres.trim() || !newEstApellidos.trim()) return;
 
     const targetGrado: GradoEscolar =
-      isAdmin || isMultiGradeTeacher
+      canViewAllGrades || isMultiGradeTeacher
         ? newEstGrado
         : session.grado ?? '1er Grado';
 
@@ -905,17 +1062,31 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
       updatedAt: now,
     };
 
-    onCreateStudent(student, boleta);
-    setSelectedStudentId(estId);
-    setNewEstNombres('');
-    setNewEstApellidos('');
-    setNewEstTipoCedula('C.E.');
-    setNewEstCedula('');
-    setNewEstSeccion('A');
-    setNewEstLugar('');
-    setNewEstFecha('');
-    setNewEstRep('');
-    setShowNewStudentForm(false);
+    runWithSupervisorConfirm(
+      {
+        title: 'Confirmar registro de estudiante',
+        description: `¿Deseas registrar al estudiante ${student.nombres} ${student.apellidos} en ${targetGrado}?`,
+        details: [
+          `Grado: ${targetGrado} · Sección: ${student.seccion}`,
+          `Docente asignada: ${gradeTeacher}`,
+          `Indicadores iniciales: ${boleta.indicadores.length}`,
+        ],
+        confirmLabel: 'Registrar estudiante',
+      },
+      () => {
+        onCreateStudent(student, boleta);
+        setSelectedStudentId(estId);
+        setNewEstNombres('');
+        setNewEstApellidos('');
+        setNewEstTipoCedula('C.E.');
+        setNewEstCedula('');
+        setNewEstSeccion('A');
+        setNewEstLugar('');
+        setNewEstFecha('');
+        setNewEstRep('');
+        setShowNewStudentForm(false);
+      }
+    );
   };
 
   const handleAddTeacher = async (e: React.FormEvent) => {
@@ -940,7 +1111,8 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
         maestras,
         undefined,
         currentAdminUsuario,
-        profesoresExtraacademica
+        profesoresExtraacademica,
+        supervisores
       );
 
     const validation = validateTeacherUsername(
@@ -948,7 +1120,8 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
       maestras,
       undefined,
       currentAdminUsuario,
-      profesoresExtraacademica
+      profesoresExtraacademica,
+      supervisores
     );
     if (!validation.valid) {
       setTeacherFormFeedback({
@@ -995,7 +1168,8 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
       maestras,
       m.id,
       currentAdminUsuario,
-      profesoresExtraacademica
+      profesoresExtraacademica,
+      supervisores
     );
     if (!validation.valid) {
       setRowUserFeedback((prev) => ({
@@ -1065,7 +1239,8 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
         profesoresExtraacademica,
         maestras,
         undefined,
-        currentAdminUsuario
+        currentAdminUsuario,
+        supervisores
       );
 
     const validation = validateExtraTeacherUsername(
@@ -1073,7 +1248,8 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
       profesoresExtraacademica,
       maestras,
       undefined,
-      currentAdminUsuario
+      currentAdminUsuario,
+      supervisores
     );
     if (!validation.valid) {
       setExtraFormFeedback({
@@ -1120,7 +1296,8 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
       profesoresExtraacademica,
       maestras,
       p.id,
-      currentAdminUsuario
+      currentAdminUsuario,
+      supervisores
     );
     if (!validation.valid) {
       setExtraRowFeedback((prev) => ({
@@ -1163,6 +1340,132 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
       setExtraRowFeedback((prev) => {
         const next = { ...prev };
         delete next[p.id];
+        return next;
+      });
+    }, 2400);
+  };
+
+  const handleAddSupervisor = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!isAdmin || !onSaveSupervisor) return;
+    setSupFormFeedback(null);
+
+    const cleanNombre = newSupNombre.trim();
+    if (!cleanNombre) {
+      setSupFormFeedback({
+        type: 'error',
+        text: 'Ingresa el nombre completo del supervisor.',
+      });
+      return;
+    }
+
+    const rawCandidate =
+      newSupUsuario.trim() ||
+      suggestUniqueSupervisorUsername(
+        cleanNombre,
+        supervisores,
+        maestras,
+        profesoresExtraacademica,
+        undefined,
+        currentAdminUsuario
+      );
+
+    const validation = validateSupervisorUsername(
+      rawCandidate,
+      supervisores,
+      maestras,
+      profesoresExtraacademica,
+      undefined,
+      currentAdminUsuario
+    );
+    if (!validation.valid) {
+      setSupFormFeedback({
+        type: 'error',
+        text: validation.error ?? 'Usuario inválido.',
+      });
+      return;
+    }
+
+    const newSup: Supervisor = {
+      id: `sup_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      nombre: cleanNombre,
+      usuario: validation.normalized,
+      activa: true,
+      createdAt: new Date().toISOString(),
+    };
+
+    const saveResult = await Promise.resolve(onSaveSupervisor(newSup));
+    if (saveResult && !saveResult.ok) {
+      setSupFormFeedback({
+        type: 'error',
+        text:
+          saveResult.error ??
+          'No se pudo registrar el supervisor en la base de datos.',
+      });
+      return;
+    }
+
+    setNewSupNombre('');
+    setNewSupUsuario('');
+    setNewSupUsuarioTouched(false);
+    setSupFormFeedback({
+      type: 'ok',
+      text: `Supervisor "${cleanNombre}" registrado con acceso activo mediante el usuario "${validation.normalized}".`,
+    });
+  };
+
+  const handleSaveExistingSupUsuario = async (s: Supervisor) => {
+    if (!onSaveSupervisor) return;
+    const draft = editingSupUsuarioById[s.id] ?? s.usuario;
+    const validation = validateSupervisorUsername(
+      draft,
+      supervisores,
+      maestras,
+      profesoresExtraacademica,
+      s.id,
+      currentAdminUsuario
+    );
+    if (!validation.valid) {
+      setSupRowFeedback((prev) => ({
+        ...prev,
+        [s.id]: {
+          type: 'error',
+          text: validation.error ?? 'Usuario inválido.',
+        },
+      }));
+      return;
+    }
+
+    const saveResult = await Promise.resolve(
+      onSaveSupervisor({ ...s, usuario: validation.normalized })
+    );
+    if (saveResult && !saveResult.ok) {
+      setSupRowFeedback((prev) => ({
+        ...prev,
+        [s.id]: {
+          type: 'error',
+          text: saveResult.error ?? 'Error al guardar en la base de datos.',
+        },
+      }));
+      return;
+    }
+
+    setEditingSupUsuarioById((prev) => {
+      const next = { ...prev };
+      delete next[s.id];
+      return next;
+    });
+    setSupRowFeedback((prev) => ({
+      ...prev,
+      [s.id]: {
+        type: 'ok',
+        text: `Usuario "${validation.normalized}" guardado.`,
+      },
+    }));
+    setTimeout(() => {
+      setSupRowFeedback((prev) => {
+        const next = { ...prev };
+        delete next[s.id];
         return next;
       });
     }, 2400);
@@ -1311,7 +1614,7 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
   useEffect(() => {
     if (!showBoletaHeaderEditor) return;
     const targetScope: GradoEscolar | 'Todos' =
-      isAdmin || isMultiGradeTeacher
+      canViewAllGrades || isMultiGradeTeacher
         ? gradeFilter
         : session.grado ?? '1er Grado';
     const resolved = resolveHeaderDefaultsForScope(targetScope);
@@ -1334,7 +1637,7 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
   const handleSaveBoletaHeaderDefaults = (e: React.FormEvent) => {
     e.preventDefault();
     const scopeToApply: GradoEscolar | 'Todos' =
-      isAdmin || isMultiGradeTeacher
+      canViewAllGrades || isMultiGradeTeacher
         ? headerScopeGrado
         : session.grado ?? '1er Grado';
     const fallbackTitle =
@@ -1349,26 +1652,42 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
       fechaEntrega: headerFechaInput.trim(),
     };
 
-    setGradeDefaultsMap((prev) => {
-      if (scopeToApply === 'Todos') {
-        const nextAll: Partial<
-          Record<
-            GradoEscolar,
-            { titulo: string; proyectoAprendizaje: string; fechaEntrega: string }
-          >
-        > = { ...prev };
-        for (const g of availableGradosForUser) {
-          nextAll[g] = payload;
-        }
-        return nextAll;
-      }
-      return { ...prev, [scopeToApply]: payload };
-    });
+    runWithSupervisorConfirm(
+      {
+        title: 'Confirmar actualización de encabezado general',
+        description: `Se aplicará el nuevo título, proyecto y fecha a las boletas de ${
+          scopeToApply === 'Todos' ? 'todos los grados' : scopeToApply
+        }.`,
+        details: [
+          `Título: ${payload.titulo}`,
+          `Proyecto: ${payload.proyectoAprendizaje || '(Sin proyecto)'}`,
+          `Fecha de entrega: ${payload.fechaEntrega || '(Sin cambio)'}`,
+        ],
+        confirmLabel: 'Aplicar cambios',
+      },
+      () => {
+        setGradeDefaultsMap((prev) => {
+          if (scopeToApply === 'Todos') {
+            const nextAll: Partial<
+              Record<
+                GradoEscolar,
+                { titulo: string; proyectoAprendizaje: string; fechaEntrega: string }
+              >
+            > = { ...prev };
+            for (const g of availableGradosForUser) {
+              nextAll[g] = payload;
+            }
+            return nextAll;
+          }
+          return { ...prev, [scopeToApply]: payload };
+        });
 
-    setGeneralFechaInput(payload.fechaEntrega);
-    onUpdateGradeBoletaDefaults(scopeToApply, payload);
-    setHeaderSaved(true);
-    setTimeout(() => setHeaderSaved(false), 1800);
+        setGeneralFechaInput(payload.fechaEntrega);
+        onUpdateGradeBoletaDefaults(scopeToApply, payload);
+        setHeaderSaved(true);
+        setTimeout(() => setHeaderSaved(false), 1800);
+      }
+    );
   };
 
   const applyGeneralFechaEntrega = (
@@ -1378,37 +1697,48 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
     const cleanFecha = rawFecha.trim();
     if (!cleanFecha) return;
 
-    setGradeDefaultsMap((prev) => {
-      const next = { ...prev };
-      const gradosToUpdate =
-        targetScope === 'Todos' ? availableGradosForUser : [targetScope];
-      for (const g of gradosToUpdate) {
-        const base = resolveHeaderDefaultsForScope(g);
-        next[g] = {
-          ...(prev[g] ?? base),
-          fechaEntrega: cleanFecha,
-        };
-      }
-      return next;
-    });
+    runWithSupervisorConfirm(
+      {
+        title: 'Confirmar fecha de entrega general',
+        description: `Se actualizará la fecha de entrega a "${cleanFecha}" en ${
+          targetScope === 'Todos' ? 'todas las boletas' : `todo ${targetScope}`
+        }.`,
+        confirmLabel: 'Aplicar fecha',
+      },
+      () => {
+        setGradeDefaultsMap((prev) => {
+          const next = { ...prev };
+          const gradosToUpdate =
+            targetScope === 'Todos' ? availableGradosForUser : [targetScope];
+          for (const g of gradosToUpdate) {
+            const base = resolveHeaderDefaultsForScope(g);
+            next[g] = {
+              ...(prev[g] ?? base),
+              fechaEntrega: cleanFecha,
+            };
+          }
+          return next;
+        });
 
-    setGeneralFechaInput(cleanFecha);
-    setHeaderFechaInput(cleanFecha);
-    onUpdateGradeFechaEntrega(targetScope, cleanFecha);
-    setGeneralFechaSaved(true);
-    setTimeout(() => setGeneralFechaSaved(false), 1800);
+        setGeneralFechaInput(cleanFecha);
+        setHeaderFechaInput(cleanFecha);
+        onUpdateGradeFechaEntrega(targetScope, cleanFecha);
+        setGeneralFechaSaved(true);
+        setTimeout(() => setGeneralFechaSaved(false), 1800);
+      }
+    );
   };
 
   const generalScopeBoletasCount = useMemo(() => {
     const scopeToCount =
-      isAdmin || isMultiGradeTeacher
+      canViewAllGrades || isMultiGradeTeacher
         ? generalFechaScope
         : session.grado ?? '1er Grado';
     return roleAccessibleStudents.filter((e) =>
       scopeToCount === 'Todos' ? true : e.grado === scopeToCount
     ).length;
   }, [
-    isAdmin,
+    canViewAllGrades,
     isMultiGradeTeacher,
     generalFechaScope,
     session.grado,
@@ -1417,9 +1747,9 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
 
   // Manejadores del apartado dedicado "Indicadores del grado"
   const activeBankGrado: GradoEscolar =
-    isAdmin || isMultiGradeTeacher ? bankGrade : session.grado ?? '1er Grado';
+    canViewAllGrades || isMultiGradeTeacher ? bankGrade : session.grado ?? '1er Grado';
   const activeExtraMateria: MateriaExtraacademica | null =
-    isAdmin && bankAreaMode !== 'general' ? bankAreaMode : null;
+    canViewAllGrades && bankAreaMode !== 'general' ? bankAreaMode : null;
   const activeGradeIndicators = activeExtraMateria
     ? extraIndicadoresBanco[activeExtraMateria]?.[activeBankGrado] ?? []
     : gradeIndicatorsBank[activeBankGrado] ?? [];
@@ -1503,7 +1833,7 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
   }, [selectedStudent?.id]);
 
   const effectiveAddTargetGrades: GradoEscolar[] =
-    isAdmin || isMultiGradeTeacher
+    canViewAllGrades || isMultiGradeTeacher
       ? addIndTargetMode === 'single'
         ? [activeBankGrado]
         : addIndTargetGrades
@@ -1662,83 +1992,109 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
         : {}),
     };
 
-    if (activeExtraMateria) {
-      if (onAddExtraIndicatorToGrades) {
-        const res = onAddExtraIndicatorToGrades(
-          activeExtraMateria,
-          effectiveAddTargetGrades,
-          basePayload
-        );
-        if (!res.ok && res.duplicates && res.duplicates.length > 0) {
-          setDuplicateIndicatorModal({
-            descripcion: cleanDesc,
-            matches: res.duplicates,
-            requestedStudentIds: scopedStudentIds,
-            extraMateria: activeExtraMateria,
-          });
-          return;
-        }
-      } else if (onSaveExtraIndicatorsBank) {
-        effectiveAddTargetGrades.forEach((g, idx) => {
-          const list = extraIndicadoresBanco[activeExtraMateria]?.[g] ?? [];
-          void onSaveExtraIndicatorsBank(activeExtraMateria, g, [
-            ...list,
-            {
-              id: `ind_extra_${Date.now()}_${idx}`,
-              ...basePayload,
-            },
-          ]);
-        });
-      }
-    } else if (onAddIndicatorToGrades) {
-      const res = onAddIndicatorToGrades(effectiveAddTargetGrades, basePayload);
-      if (!res.ok && res.duplicates && res.duplicates.length > 0) {
-        setDuplicateIndicatorModal({
-          descripcion: cleanDesc,
-          matches: res.duplicates,
-          requestedStudentIds: scopedStudentIds,
-          extraMateria: null,
-        });
-        return;
-      }
-    } else {
-      effectiveAddTargetGrades.forEach((g, idx) => {
-        const list = gradeIndicatorsBank[g] ?? [];
-        onSaveGradeIndicatorsBank(g, [
-          ...list,
-          {
-            id: `ind_${Date.now()}_${idx}`,
-            ...basePayload,
-          },
-        ]);
-      });
-    }
-
-    if (!effectiveAddTargetGrades.includes(activeBankGrado)) {
-      handleSelectBankGrade(effectiveAddTargetGrades[0], false);
-    }
-
-    setNewIndDesc('');
     const areaSuffix = activeExtraMateria ? ` en ${activeExtraMateria}` : '';
-    if (scopedStudentIds !== undefined) {
-      const targetStudent =
-        scopedStudentIds.length === 1
-          ? activeBankStudentMap.get(scopedStudentIds[0])
-          : undefined;
-      setAddIndFeedback(
-        targetStudent
-          ? `Indicador${areaSuffix} agregado solo para ${targetStudent.nombres} ${targetStudent.apellidos}.`
-          : scopedStudentIds.length === 1
-            ? `Indicador${areaSuffix} agregado en ${activeBankGrado} solo para 1 estudiante.`
-            : `Indicador${areaSuffix} agregado en ${activeBankGrado} para ${scopedStudentIds.length} estudiantes seleccionados.`
-      );
-    } else {
-      setAddIndFeedback(
-        effectiveAddTargetGrades.length === 1
-          ? `Indicador${areaSuffix} agregado correctamente a todo ${effectiveAddTargetGrades[0]}.`
-          : `Indicador${areaSuffix} agregado correctamente a ${effectiveAddTargetGrades.length} grados: ${effectiveAddTargetGrades.join(', ')}.`
-      );
-    }
+    const singleStudentTarget =
+      scopedStudentIds?.length === 1
+        ? activeBankStudentMap.get(scopedStudentIds[0])
+        : undefined;
+
+    runWithSupervisorConfirm(
+      {
+        title: `Confirmar nuevo indicador${areaSuffix}`,
+        description: `Se agregará este indicador en ${effectiveAddTargetGrades.join(', ')}.`,
+        details: [
+          `Área: ${basePayload.area}`,
+          `Descripción: ${cleanDesc}`,
+          scopedStudentIds !== undefined
+            ? singleStudentTarget
+              ? `Alcance: Solo para ${singleStudentTarget.nombres} ${singleStudentTarget.apellidos}`
+              : `Alcance: ${scopedStudentIds.length} estudiante(s) seleccionado(s)`
+            : `Alcance: Todo ${effectiveAddTargetGrades.join(', ')}`,
+        ],
+        confirmLabel: 'Agregar indicador',
+      },
+      () => {
+        if (activeExtraMateria) {
+          if (onAddExtraIndicatorToGrades) {
+            const res = onAddExtraIndicatorToGrades(
+              activeExtraMateria,
+              effectiveAddTargetGrades,
+              basePayload
+            );
+            if (!res.ok && res.duplicates && res.duplicates.length > 0) {
+              setDuplicateIndicatorModal({
+                descripcion: cleanDesc,
+                matches: res.duplicates,
+                requestedStudentIds: scopedStudentIds,
+                extraMateria: activeExtraMateria,
+              });
+              return;
+            }
+          } else if (onSaveExtraIndicatorsBank) {
+            effectiveAddTargetGrades.forEach((g, idx) => {
+              const list = extraIndicadoresBanco[activeExtraMateria]?.[g] ?? [];
+              void onSaveExtraIndicatorsBank(activeExtraMateria, g, [
+                ...list,
+                {
+                  id: `ind_extra_${Date.now()}_${idx}`,
+                  ...basePayload,
+                },
+              ]);
+            });
+          }
+        } else if (onAddIndicatorToGrades) {
+          const res = onAddIndicatorToGrades(
+            effectiveAddTargetGrades,
+            basePayload
+          );
+          if (!res.ok && res.duplicates && res.duplicates.length > 0) {
+            setDuplicateIndicatorModal({
+              descripcion: cleanDesc,
+              matches: res.duplicates,
+              requestedStudentIds: scopedStudentIds,
+              extraMateria: null,
+            });
+            return;
+          }
+        } else {
+          effectiveAddTargetGrades.forEach((g, idx) => {
+            const list = gradeIndicatorsBank[g] ?? [];
+            onSaveGradeIndicatorsBank(g, [
+              ...list,
+              {
+                id: `ind_${Date.now()}_${idx}`,
+                ...basePayload,
+              },
+            ]);
+          });
+        }
+
+        if (!effectiveAddTargetGrades.includes(activeBankGrado)) {
+          handleSelectBankGrade(effectiveAddTargetGrades[0], false);
+        }
+
+        setNewIndDesc('');
+        if (scopedStudentIds !== undefined) {
+          const targetStudent =
+            scopedStudentIds.length === 1
+              ? activeBankStudentMap.get(scopedStudentIds[0])
+              : undefined;
+          setAddIndFeedback(
+            targetStudent
+              ? `Indicador${areaSuffix} agregado solo para ${targetStudent.nombres} ${targetStudent.apellidos}.`
+              : scopedStudentIds.length === 1
+                ? `Indicador${areaSuffix} agregado en ${activeBankGrado} solo para 1 estudiante.`
+                : `Indicador${areaSuffix} agregado en ${activeBankGrado} para ${scopedStudentIds.length} estudiantes seleccionados.`
+          );
+        } else {
+          setAddIndFeedback(
+            effectiveAddTargetGrades.length === 1
+              ? `Indicador${areaSuffix} agregado correctamente a todo ${effectiveAddTargetGrades[0]}.`
+              : `Indicador${areaSuffix} agregado correctamente a ${effectiveAddTargetGrades.length} grados: ${effectiveAddTargetGrades.join(', ')}.`
+          );
+        }
+      }
+    );
   };
 
   const handleQuickAddIndicatorForSelectedStudent = (e: React.FormEvent) => {
@@ -1775,68 +2131,110 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
       estudianteIds: scopedIds,
     };
 
-    if (onAddIndicatorToGrades) {
-      const res = onAddIndicatorToGrades([targetGrado], basePayload);
-      if (!res.ok && res.duplicates && res.duplicates.length > 0) {
-        setDuplicateIndicatorModal({
-          descripcion: cleanDesc,
-          matches: res.duplicates,
-          requestedStudentIds: scopedIds,
-        });
-        return;
-      }
-    } else {
-      const list = gradeIndicatorsBank[targetGrado] ?? [];
-      void onSaveGradeIndicatorsBank(targetGrado, [
-        ...list,
-        { id: `ind_${Date.now()}`, ...basePayload },
-      ]);
-    }
+    runWithSupervisorConfirm(
+      {
+        title: 'Confirmar indicador para estudiante',
+        description: `Se agregará este indicador en ${targetGrado}.`,
+        details: [
+          `Área: ${basePayload.area}`,
+          `Descripción: ${cleanDesc}`,
+          scopedIds.length === 1
+            ? `Alumno: ${selectedStudent.nombres} ${selectedStudent.apellidos}`
+            : `Alumnos seleccionados: ${scopedIds.length}`,
+        ],
+        confirmLabel: 'Agregar indicador',
+      },
+      () => {
+        if (onAddIndicatorToGrades) {
+          const res = onAddIndicatorToGrades([targetGrado], basePayload);
+          if (!res.ok && res.duplicates && res.duplicates.length > 0) {
+            setDuplicateIndicatorModal({
+              descripcion: cleanDesc,
+              matches: res.duplicates,
+              requestedStudentIds: scopedIds,
+            });
+            return;
+          }
+        } else {
+          const list = gradeIndicatorsBank[targetGrado] ?? [];
+          void onSaveGradeIndicatorsBank(targetGrado, [
+            ...list,
+            { id: `ind_${Date.now()}`, ...basePayload },
+          ]);
+        }
 
-    setQuickIndDesc('');
-    setQuickIndFeedback(
-      scopedIds.length === 1
-        ? `Indicador agregado solo para ${selectedStudent.nombres} ${selectedStudent.apellidos}.`
-        : `Indicador agregado para ${scopedIds.length} estudiantes de ${targetGrado}.`
+        setQuickIndDesc('');
+        setQuickIndFeedback(
+          scopedIds.length === 1
+            ? `Indicador agregado solo para ${selectedStudent.nombres} ${selectedStudent.apellidos}.`
+            : `Indicador agregado para ${scopedIds.length} estudiantes de ${targetGrado}.`
+        );
+        setTimeout(() => setQuickIndFeedback(null), 3200);
+      }
     );
-    setTimeout(() => setQuickIndFeedback(null), 3200);
   };
 
   const handleQuickIncludeExistingIndicator = async (ind: IndicadorBase) => {
     if (!selectedStudent) return;
-    const targetGrado = selectedStudent.grado;
-    const currentList = gradeIndicatorsBank[targetGrado] ?? [];
-    const nextList = currentList.map((entry) => {
-      if (entry.id !== ind.id) return entry;
-      if (!Array.isArray(entry.estudianteIds)) return entry;
-      const merged = Array.from(
-        new Set([...entry.estudianteIds, selectedStudent.id])
-      );
-      return { ...entry, estudianteIds: merged };
-    });
-    await Promise.resolve(onSaveGradeIndicatorsBank(targetGrado, nextList));
-    setQuickIndFeedback(
-      `Indicador incluido para ${selectedStudent.nombres} ${selectedStudent.apellidos}.`
+    const studentSnapshot = selectedStudent;
+    const targetGrado = studentSnapshot.grado;
+    runWithSupervisorConfirm(
+      {
+        title: 'Confirmar inclusión de indicador',
+        description: `¿Deseas incluir este indicador en la boleta de ${studentSnapshot.nombres} ${studentSnapshot.apellidos}?`,
+        details: [`Indicador: ${ind.descripcion}`],
+        confirmLabel: 'Incluir indicador',
+      },
+      async () => {
+        const currentList = gradeIndicatorsBank[targetGrado] ?? [];
+        const nextList = currentList.map((entry) => {
+          if (entry.id !== ind.id) return entry;
+          if (!Array.isArray(entry.estudianteIds)) return entry;
+          const merged = Array.from(
+            new Set([...entry.estudianteIds, studentSnapshot.id])
+          );
+          return { ...entry, estudianteIds: merged };
+        });
+        await Promise.resolve(onSaveGradeIndicatorsBank(targetGrado, nextList));
+        setQuickIndFeedback(
+          `Indicador incluido para ${studentSnapshot.nombres} ${studentSnapshot.apellidos}.`
+        );
+        setTimeout(() => setQuickIndFeedback(null), 2800);
+      }
     );
-    setTimeout(() => setQuickIndFeedback(null), 2800);
   };
 
   const handleQuickRemoveIndicatorFromSelectedStudent = async (
     indId: string
   ) => {
     if (!selectedStudent) return;
-    const targetGrado = selectedStudent.grado;
+    const studentSnapshot = selectedStudent;
+    const targetGrado = studentSnapshot.grado;
     const currentList = gradeIndicatorsBank[targetGrado] ?? [];
     const target = currentList.find((entry) => entry.id === indId);
     if (!target || !Array.isArray(target.estudianteIds)) return;
 
-    const nextIds = target.estudianteIds.filter(
-      (id) => id !== selectedStudent.id
+    runWithSupervisorConfirm(
+      {
+        title: 'Confirmar retiro de indicador',
+        description: `Se quitará este indicador de la boleta de ${studentSnapshot.nombres} ${studentSnapshot.apellidos}.`,
+        details: [`Indicador: ${target.descripcion}`],
+        confirmLabel: 'Quitar de esta boleta',
+        danger: true,
+      },
+      async () => {
+        const latestList = gradeIndicatorsBank[targetGrado] ?? [];
+        const nextIds = (
+          latestList.find((entry) => entry.id === indId)?.estudianteIds ??
+          target.estudianteIds ??
+          []
+        ).filter((id) => id !== studentSnapshot.id);
+        const nextList = latestList.map((entry) =>
+          entry.id === indId ? { ...entry, estudianteIds: nextIds } : entry
+        );
+        await Promise.resolve(onSaveGradeIndicatorsBank(targetGrado, nextList));
+      }
     );
-    const nextList = currentList.map((entry) =>
-      entry.id === indId ? { ...entry, estudianteIds: nextIds } : entry
-    );
-    await Promise.resolve(onSaveGradeIndicatorsBank(targetGrado, nextList));
   };
 
   const handleMergeRequestedStudentsIntoDuplicate = async () => {
@@ -1865,16 +2263,26 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
       it.id === match.existing.id ? { ...it, estudianteIds: mergedIds } : it
     );
     setDuplicateIndicatorModal(null);
-    if (modalMateria && onSaveExtraIndicatorsBank) {
-      await Promise.resolve(
-        onSaveExtraIndicatorsBank(modalMateria, match.grado, nextList)
-      );
-    } else {
-      await Promise.resolve(onSaveGradeIndicatorsBank(match.grado, nextList));
-    }
-    setNewIndDesc('');
-    setQuickIndDesc('');
-    showBankHeaderToast('Asignación de alumnos actualizada');
+    runWithSupervisorConfirm(
+      {
+        title: 'Confirmar asignación de alumnos',
+        description: `Se asignará el indicador existente en ${match.grado} a los estudiantes seleccionados.`,
+        details: [`Indicador: ${match.existing.descripcion}`],
+        confirmLabel: 'Confirmar asignación',
+      },
+      async () => {
+        if (modalMateria && onSaveExtraIndicatorsBank) {
+          await Promise.resolve(
+            onSaveExtraIndicatorsBank(modalMateria, match.grado, nextList)
+          );
+        } else {
+          await Promise.resolve(onSaveGradeIndicatorsBank(match.grado, nextList));
+        }
+        setNewIndDesc('');
+        setQuickIndDesc('');
+        showBankHeaderToast('Asignación de alumnos actualizada');
+      }
+    );
   };
 
   const showIndCardFeedback = (
@@ -2031,46 +2439,72 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
       return updatedEntry;
     });
 
-    setSavingIndId(item.id);
-    try {
-      const res = await Promise.resolve(
-        saveActiveBankIndicators(activeBankGrado, next)
-      );
-      if (res && !res.ok) {
-        showIndCardFeedback(item.id, {
-          type: 'error',
-          text: res.error ?? 'No se pudo guardar en Supabase.',
-        });
-        return;
-      }
+    runWithSupervisorConfirm(
+      {
+        title: 'Confirmar edición de indicador',
+        description: `Se guardarán los cambios del indicador en ${activeBankGrado}${
+          activeExtraMateria ? ` (${activeExtraMateria})` : ''
+        }.`,
+        details: [`Área: ${nextArea}`, `Descripción: ${nextDesc}`],
+        confirmLabel: 'Guardar indicador',
+      },
+      async () => {
+        setSavingIndId(item.id);
+        try {
+          const res = await Promise.resolve(
+            saveActiveBankIndicators(activeBankGrado, next)
+          );
+          if (res && !res.ok) {
+            showIndCardFeedback(item.id, {
+              type: 'error',
+              text: res.error ?? 'No se pudo guardar en Supabase.',
+            });
+            return;
+          }
 
-      setEditingIndDrafts((prev) => {
-        const copy = { ...prev };
-        delete copy[item.id];
-        return copy;
-      });
-      showIndCardFeedback(item.id, {
-        type: 'ok',
-        text: 'Guardado',
-      });
-    } finally {
-      setSavingIndId((prev) => (prev === item.id ? null : prev));
-    }
+          setEditingIndDrafts((prev) => {
+            const copy = { ...prev };
+            delete copy[item.id];
+            return copy;
+          });
+          showIndCardFeedback(item.id, {
+            type: 'ok',
+            text: 'Guardado',
+          });
+        } finally {
+          setSavingIndId((prev) => (prev === item.id ? null : prev));
+        }
+      }
+    );
   };
 
   const handleApplyVinetaToAllGradeIndicators = async (vineta: IndicadorVineta) => {
-    setNewIndVineta(vineta);
-    if (activeGradeIndicators.length === 0) return;
-    const next = activeGradeIndicators.map((item) => ({
-      ...item,
-      vineta,
-    }));
-    const res = await Promise.resolve(
-      saveActiveBankIndicators(activeBankGrado, next)
-    );
-    if (!res || res.ok) {
-      showBankHeaderToast('Viñeta aplicada y guardada');
+    if (activeGradeIndicators.length === 0) {
+      setNewIndVineta(vineta);
+      return;
     }
+    runWithSupervisorConfirm(
+      {
+        title: 'Confirmar cambio de viñeta',
+        description: `Se aplicará la nueva viñeta a los ${activeGradeIndicators.length} indicador(es) de ${activeBankGrado}${
+          activeExtraMateria ? ` (${activeExtraMateria})` : ''
+        }.`,
+        confirmLabel: 'Aplicar viñeta',
+      },
+      async () => {
+        setNewIndVineta(vineta);
+        const next = activeGradeIndicators.map((item) => ({
+          ...item,
+          vineta,
+        }));
+        const res = await Promise.resolve(
+          saveActiveBankIndicators(activeBankGrado, next)
+        );
+        if (!res || res.ok) {
+          showBankHeaderToast('Viñeta aplicada y guardada');
+        }
+      }
+    );
   };
 
   const handleDeleteBankIndicator = async (indId: string) => {
@@ -2165,12 +2599,22 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
       const next = [...activeGradeIndicators];
       const [moved] = next.splice(fromIdx, 1);
       next.splice(toIdx, 0, moved);
-      const res = await Promise.resolve(
-        saveActiveBankIndicators(activeBankGrado, next)
+      runWithSupervisorConfirm(
+        {
+          title: 'Confirmar nuevo orden de indicadores',
+          description: `Se actualizará el orden de indicadores de ${activeExtraMateria} en ${activeBankGrado}.`,
+          details: [`Indicador movido: ${moved.descripcion}`],
+          confirmLabel: 'Guardar orden',
+        },
+        async () => {
+          const res = await Promise.resolve(
+            saveActiveBankIndicators(activeBankGrado, next)
+          );
+          if (!res || res.ok) {
+            showBankHeaderToast('Orden actualizado y guardado');
+          }
+        }
       );
-      if (!res || res.ok) {
-        showBankHeaderToast('Orden actualizado y guardado');
-      }
       return;
     }
 
@@ -2193,33 +2637,59 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
       .filter((entry) => entry.kind === 'grade')
       .map((entry) => entry.indicator);
 
-    const res = onSaveGradeIndicatorsOrder
-      ? await Promise.resolve(
-          onSaveGradeIndicatorsOrder(
-            activeBankGrado,
-            nextOrderedIds,
-            nextGradeBank
-          )
-        )
-      : await Promise.resolve(
-          onSaveGradeIndicatorsBank(activeBankGrado, nextGradeBank)
-        );
-    if (!res || res.ok) {
-      showBankHeaderToast('Orden actualizado y guardado');
-    }
+    runWithSupervisorConfirm(
+      {
+        title: 'Confirmar orden en boletas del grado',
+        description: `Se actualizará el orden de indicadores en ${activeBankGrado}.`,
+        details: [`Indicador movido: ${moved.indicator.descripcion}`],
+        confirmLabel: 'Guardar orden',
+      },
+      async () => {
+        const res = onSaveGradeIndicatorsOrder
+          ? await Promise.resolve(
+              onSaveGradeIndicatorsOrder(
+                activeBankGrado,
+                nextOrderedIds,
+                nextGradeBank
+              )
+            )
+          : await Promise.resolve(
+              onSaveGradeIndicatorsBank(activeBankGrado, nextGradeBank)
+            );
+        if (!res || res.ok) {
+          showBankHeaderToast('Orden actualizado y guardado');
+        }
+      }
+    );
   };
 
   const handleUpdateStudentIndicatorNivel = (
     indId: string,
     nivel: IndicadorNivel
   ) => {
-    if (!selectedBoleta) return;
-    onUpdateBoleta({
-      ...selectedBoleta,
-      indicadores: selectedBoleta.indicadores.map((ind) =>
-        ind.id === indId ? { ...ind, nivel } : ind
-      ),
-    });
+    if (!selectedBoleta || !selectedStudent) return;
+    const bolSnapshot = selectedBoleta;
+    const studentSnapshot = selectedStudent;
+    const targetInd = bolSnapshot.indicadores.find((i) => i.id === indId);
+    runWithSupervisorConfirm(
+      {
+        title: 'Confirmar evaluación de indicador',
+        description: `Se cambiará la estimación para ${studentSnapshot.nombres} ${studentSnapshot.apellidos}.`,
+        details: [
+          `Indicador: ${targetInd?.descripcion ?? ''}`,
+          `Nueva estimación: ${nivel}`,
+        ],
+        confirmLabel: 'Guardar evaluación',
+      },
+      () => {
+        onUpdateBoleta({
+          ...bolSnapshot,
+          indicadores: bolSnapshot.indicadores.map((ind) =>
+            ind.id === indId ? { ...ind, nivel } : ind
+          ),
+        });
+      }
+    );
   };
 
   const expectedDeleteStudentName = studentPendingDelete
@@ -2270,7 +2740,7 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
 
   const openBatchDownloadModal = () => {
     const initialScope: GradoEscolar | 'Todos' =
-      isAdmin || isMultiGradeTeacher
+      canViewAllGrades || isMultiGradeTeacher
         ? gradeFilter
         : session.grado ?? availableGradosForUser[0] ?? '1er Grado';
     setBatchDownloadScope(initialScope);
@@ -2320,7 +2790,7 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
 
     const scopeLabel =
       batchDownloadScope === 'Todos'
-        ? isAdmin
+        ? canViewAllGrades
           ? 'Todos_los_Grados'
           : 'Todos_Mis_Niveles'
         : batchDownloadScope;
@@ -2481,9 +2951,9 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
               <div>
                 <h2 className="text-xs font-bold text-blue-950">
                   Datos generales de las boletas (
-                  {isAdmin || isMultiGradeTeacher
+                  {canViewAllGrades || isMultiGradeTeacher
                     ? headerScopeGrado === 'Todos'
-                      ? isAdmin
+                      ? canViewAllGrades
                         ? 'Todos los grados'
                         : teacherScopeLabel
                       : headerScopeGrado
@@ -2505,7 +2975,7 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-end">
-              {(isAdmin || isMultiGradeTeacher) && (
+              {(canViewAllGrades || isMultiGradeTeacher) && (
                 <label className="sm:col-span-2 space-y-1">
                   <span className="block text-[11px] font-semibold text-blue-950">
                     Aplicar a grado / nivel
@@ -2523,7 +2993,7 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
                     className="w-full px-2.5 py-1.5 text-xs bg-white border border-blue-200 rounded-md focus:outline-none focus:border-blue-700"
                   >
                     <option value="Todos">
-                      {isAdmin ? 'Todos los grados' : 'Todos mis niveles'}
+                      {canViewAllGrades ? 'Todos los grados' : 'Todos mis niveles'}
                     </option>
                     {availableGradosForUser.map((g) => (
                       <option key={g} value={g}>
@@ -2536,7 +3006,7 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
 
               <label
                 className={`${
-                  isAdmin || isMultiGradeTeacher ? 'sm:col-span-4' : 'sm:col-span-5'
+                  canViewAllGrades || isMultiGradeTeacher ? 'sm:col-span-4' : 'sm:col-span-5'
                 } space-y-1`}
               >
                 <span className="block text-[11px] font-semibold text-blue-950">
@@ -2553,7 +3023,7 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
 
               <label
                 className={`${
-                  isAdmin || isMultiGradeTeacher ? 'sm:col-span-3' : 'sm:col-span-4'
+                  canViewAllGrades || isMultiGradeTeacher ? 'sm:col-span-3' : 'sm:col-span-4'
                 } space-y-1`}
               >
                 <span className="block text-[11px] font-semibold text-blue-950">
@@ -2602,7 +3072,7 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
       )}
 
       {/* Panel desplegable: Mis datos de la maestra (para editar su nombre y aplicarlo en su grado) */}
-      {!isAdmin && showTeacherProfileEditor && (
+      {!canViewAllGrades && showTeacherProfileEditor && (
         <div className="bg-blue-50/60 border-b border-blue-200 px-3 sm:px-6 py-3 shrink-0 max-h-[60dvh] overflow-y-auto">
           <form
             onSubmit={handleSaveTeacherProfile}
@@ -2697,13 +3167,32 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
                   </h1>
                   <p className="text-xs text-slate-500 mt-0.5">
                     {activeExtraMateria
-                      ? `Indicadores extraacadémicos de ${activeExtraMateria} en ${activeBankGrado}. Solo el profesor de ${activeExtraMateria} y el administrador pueden editarlos o evaluarlos; las maestras los verán en modo solo lectura y se integran en la boleta.`
+                      ? `Indicadores extraacadémicos de ${activeExtraMateria} en ${activeBankGrado}. Solo el profesor de ${activeExtraMateria}, supervisor y administrador pueden editarlos o evaluarlos; las maestras los verán en modo solo lectura y se integran en la boleta.`
                       : `Agrega y ordena aquí los indicadores del grado. Aparecerán automáticamente en todas las boletas de ${activeBankGrado} para que solo marques el literal por alumno.`}
                   </p>
+                  {canViewAllGrades && (
+                    <p className="text-[11px] text-slate-600 mt-1">
+                      {activeExtraMateria ? (
+                        <>
+                          Profesor(a) de {activeExtraMateria}:{' '}
+                          <strong className="text-slate-900">
+                            {(extraTeachersByMateria.get(activeExtraMateria) ?? []).join(', ') || 'Sin asignar'}
+                          </strong>
+                        </>
+                      ) : (
+                        <>
+                          Maestra asignada a {activeBankGrado}:{' '}
+                          <strong className="text-slate-900">
+                            {(maestrasByGrado.get(activeBankGrado) ?? []).join(', ') || 'Sin asignar'}
+                          </strong>
+                        </>
+                      )}
+                    </p>
+                  )}
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2">
-                  {(isAdmin || isMultiGradeTeacher) && (
+                  {(canViewAllGrades || isMultiGradeTeacher) && (
                     <div className="flex flex-wrap items-center gap-0.5 p-0.5 bg-slate-100 rounded-lg">
                       {availableGradosForUser.map((g) => (
                         <button
@@ -2738,7 +3227,16 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
                 </div>
               </div>
 
-              {isAdmin && (
+              {isSupervisor && (
+                <div className="p-2.5 rounded-lg bg-amber-50/80 border border-amber-200 flex items-center gap-2 text-xs text-amber-950">
+                  <ShieldCheck className="w-4 h-4 text-amber-700 shrink-0" />
+                  <span>
+                    <strong>Modo Supervisión:</strong> puedes revisar los indicadores de maestras y extraacadémicas. Cualquier modificación o creación solicitará confirmación antes de guardarse.
+                  </span>
+                </div>
+              )}
+
+              {canViewAllGrades && (
                 <div className="pt-2.5 border-t border-slate-100 flex flex-wrap items-center gap-1.5">
                   <span className="text-[11px] font-semibold text-slate-600 mr-1">
                     Área del banco:
@@ -2805,7 +3303,7 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
                       </p>
                     </div>
                     <div className="flex flex-wrap items-center gap-2">
-                      {(isAdmin || isMultiGradeTeacher) &&
+                      {(canViewAllGrades || isMultiGradeTeacher) &&
                         addIndTargetMode === 'single' && (
                           <select
                             aria-label="Grado del nuevo indicador"
@@ -2906,7 +3404,7 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
                         >
                           Varios alumnos
                         </button>
-                        {(isAdmin || isMultiGradeTeacher) && (
+                        {(canViewAllGrades || isMultiGradeTeacher) && (
                           <button
                             type="button"
                             onClick={() => {
@@ -3063,7 +3561,7 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
                             Marca los grados que recibirán este indicador ({addIndTargetGrades.length} seleccionados):
                           </span>
                           <div className="flex flex-wrap items-center gap-1.5">
-                            {isAdmin && (
+                            {canViewAllGrades && (
                               <>
                                 <button
                                   type="button"
@@ -3289,6 +3787,18 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
                             ? 'Arrastra desde el icono lateral o usa las flechas para ordenar (incluye indicadores extraacadémicos en modo solo lectura)'
                             : 'Arrastra desde el icono lateral o usa las flechas para ordenar'}
                       </span>
+                      {!activeExtraMateria && (
+                        <AdminAuditInfo
+                          isAdmin={isAdmin}
+                          audit={
+                            auditoriaActualizaciones?.ordenPorGrado?.[
+                              activeBankGrado
+                            ]
+                          }
+                          label="Último ordenamiento del grado"
+                          className="mt-2"
+                        />
+                      )}
                     </div>
 
                     {activeGradeIndicators.length > 0 && (() => {
@@ -3506,7 +4016,7 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
                                 </div>
 
                                 <div className="flex flex-wrap items-center gap-1 shrink-0">
-                                  {isAdmin && entry.materia && (
+                                  {canViewAllGrades && entry.materia && (
                                     <button
                                       type="button"
                                       onClick={() => setBankAreaMode(entry.materia!)}
@@ -3570,6 +4080,17 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
                                   </span>
                                 )}
                               </div>
+
+                              <AdminAuditInfo
+                                isAdmin={isAdmin}
+                                audit={
+                                  item.actualizadoPor ??
+                                  auditoriaActualizaciones?.indicadoresBanco?.[
+                                    item.id
+                                  ]
+                                }
+                                label="Última actualización del indicador"
+                              />
                             </div>
                           );
                         }
@@ -4073,6 +4594,17 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
                                 </span>
                               )}
                             </div>
+
+                            <AdminAuditInfo
+                              isAdmin={isAdmin}
+                              audit={
+                                item.actualizadoPor ??
+                                auditoriaActualizaciones?.indicadoresBanco?.[
+                                  item.id
+                                ]
+                              }
+                              label="Última actualización del indicador"
+                            />
                           </div>
                         );
                       })}
@@ -4086,6 +4618,15 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
       ) : isAdmin && activeSection === 'plantel_maestras' ? (
         <div className="flex-1 overflow-y-auto p-3 sm:p-6">
           <div className="max-w-5xl mx-auto flex flex-col gap-5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h1 className="text-base font-bold text-slate-900">Perfiles</h1>
+                <p className="text-xs text-slate-500">
+                  Configuración del plantel, dirección, maestras por grado, profesores de extraacadémicas y supervisores.
+                </p>
+              </div>
+            </div>
+
             {/* Datos generales del plantel (Directora compartida) */}
             <div className="bg-white border border-slate-200 rounded-xl p-4 sm:p-5 space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -4194,6 +4735,12 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
                     </button>
                   </div>
                 </div>
+
+                <AdminAuditInfo
+                  isAdmin={isAdmin}
+                  audit={auditoriaActualizaciones?.plantel}
+                  label="Última actualización del plantel"
+                />
 
                 {/* Usuario de acceso del Administrador */}
                 {(onSaveAdminUsername || onVerifyAdminInDb) && (
@@ -4521,7 +5068,8 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
                     maestras,
                     m.id,
                     currentAdminUsuario,
-                    profesoresExtraacademica
+                    profesoresExtraacademica,
+                    supervisores
                   );
                   const hasValidAccess = m.activa && userCheck.valid;
                   const rowFb = rowUserFeedback[m.id];
@@ -4691,7 +5239,8 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
                                   maestras,
                                   undefined,
                                   currentAdminUsuario,
-                                  profesoresExtraacademica
+                                  profesoresExtraacademica,
+                                  supervisores
                                 )
                               : ''
                           );
@@ -4720,7 +5269,8 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
                               maestras,
                               undefined,
                               currentAdminUsuario,
-                              profesoresExtraacademica
+                              profesoresExtraacademica,
+                              supervisores
                             )
                           );
                         }
@@ -4826,7 +5376,8 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
                         profesoresExtraacademica,
                         maestras,
                         p.id,
-                        currentAdminUsuario
+                        currentAdminUsuario,
+                        supervisores
                       );
                       const hasValidAccess = p.activa && userCheck.valid;
                       const rowFb = extraRowFeedback[p.id];
@@ -4999,7 +5550,8 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
                                     profesoresExtraacademica,
                                     maestras,
                                     undefined,
-                                    currentAdminUsuario
+                                    currentAdminUsuario,
+                                    supervisores
                                   )
                                 : ''
                             );
@@ -5028,7 +5580,8 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
                                 profesoresExtraacademica,
                                 maestras,
                                 undefined,
-                                currentAdminUsuario
+                                currentAdminUsuario,
+                                supervisores
                               )
                             );
                           }
@@ -5093,6 +5646,282 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
               </div>
             )}
 
+            {onSaveSupervisor && (
+              <div className="lg:col-span-12 bg-white border border-slate-200 rounded-xl p-4 sm:p-5 space-y-4">
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div>
+                    <h2 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+                      <ShieldCheck className="w-4 h-4 text-amber-700 shrink-0" />
+                      <span>
+                        Supervisores (Supervisión Académica y Extraacadémica)
+                      </span>
+                    </h2>
+                    <p className="text-xs text-slate-500 mt-0.5">
+                      Pueden revisar las boletas, indicadores y evaluaciones de todas las maestras y extraacadémicas, y editar indicadores, evaluaciones o datos de alumnos previa confirmación. No pueden editar la plantilla ni gestionar usuarios.
+                    </p>
+                  </div>
+                  <span className="text-xs font-medium text-slate-500 tabular-nums">
+                    {supervisores.length} registrado
+                    {supervisores.length === 1 ? '' : 's'}
+                  </span>
+                </div>
+
+                {supervisores.length === 0 ? (
+                  <div className="rounded-lg border border-dashed border-slate-200 bg-slate-50/70 p-4 text-xs text-slate-500 text-center">
+                    Aún no hay supervisores registrados. Agrega uno en el formulario inferior.
+                  </div>
+                ) : (
+                  <div className="divide-y divide-slate-100 border border-slate-200 rounded-lg overflow-hidden">
+                    {supervisores.map((s) => {
+                      const draftUsuario = editingSupUsuarioById[s.id] ?? s.usuario;
+                      const userDirty =
+                        normalizeTeacherUsername(draftUsuario) !==
+                        normalizeTeacherUsername(s.usuario);
+                      const userCheck = validateSupervisorUsername(
+                        s.usuario,
+                        supervisores,
+                        maestras,
+                        profesoresExtraacademica,
+                        s.id,
+                        currentAdminUsuario
+                      );
+                      const hasValidAccess = s.activa && userCheck.valid;
+                      const rowFb = supRowFeedback[s.id];
+                      const confirmingDelete = pendingDeleteSupId === s.id;
+
+                      return (
+                        <div key={s.id} className="p-3 space-y-2 bg-white">
+                          <div className="flex flex-wrap items-center justify-between gap-3">
+                            <div className="flex-1 min-w-[180px]">
+                              <input
+                                type="text"
+                                value={s.nombre}
+                                onChange={(e) =>
+                                  void onSaveSupervisor({
+                                    ...s,
+                                    nombre: e.target.value,
+                                  })
+                                }
+                                className="text-xs font-semibold text-slate-900 bg-transparent border-b border-transparent hover:border-slate-200 focus:border-amber-600 focus:outline-none w-full"
+                              />
+                              <div className="text-[11px] text-slate-500 mt-0.5 flex flex-wrap items-center gap-2">
+                                <span className="text-amber-700 font-medium">
+                                  Supervisor · Todos los grados y extraacadémicas
+                                </span>
+                                <span aria-hidden="true">·</span>
+                                <span
+                                  className={
+                                    hasValidAccess
+                                      ? 'text-emerald-700 font-medium'
+                                      : 'text-amber-700 font-semibold'
+                                  }
+                                >
+                                  {hasValidAccess
+                                    ? 'Acceso de supervisión habilitado'
+                                    : !s.activa
+                                      ? 'Sin acceso (cuenta inactiva)'
+                                      : 'Sin usuario válido'}
+                                </span>
+                              </div>
+                            </div>
+
+                            <div className="flex flex-wrap items-center gap-2">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  void onSaveSupervisor({
+                                    ...s,
+                                    activa: !s.activa,
+                                  })
+                                }
+                                className={`px-2.5 py-1 text-[11px] font-medium rounded-md border cursor-pointer whitespace-nowrap ${
+                                  s.activa
+                                    ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                                    : 'bg-slate-100 border-slate-200 text-slate-500'
+                                }`}
+                              >
+                                {s.activa ? 'Activa' : 'Inactiva'}
+                              </button>
+
+                              {onDeleteSupervisor &&
+                                (confirmingDelete ? (
+                                  <div className="inline-flex items-center gap-1">
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        onDeleteSupervisor(s.id);
+                                        setPendingDeleteSupId(null);
+                                      }}
+                                      className="px-2 py-1 text-[11px] font-semibold text-white bg-red-600 hover:bg-red-700 rounded cursor-pointer"
+                                    >
+                                      Confirmar
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => setPendingDeleteSupId(null)}
+                                      className="px-2 py-1 text-[11px] font-medium text-slate-600 bg-slate-100 hover:bg-slate-200 rounded cursor-pointer"
+                                    >
+                                      Cancelar
+                                    </button>
+                                  </div>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    onClick={() => setPendingDeleteSupId(s.id)}
+                                    title="Eliminar supervisor"
+                                    aria-label={`Eliminar a ${s.nombre}`}
+                                    className="p-1.5 text-slate-400 hover:text-red-600 rounded cursor-pointer"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </button>
+                                ))}
+                            </div>
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-2 pt-1">
+                            <label className="flex items-center gap-1.5 text-[11px] text-slate-600">
+                              <span className="font-medium shrink-0">Usuario:</span>
+                              <input
+                                type="text"
+                                value={draftUsuario}
+                                onChange={(e) =>
+                                  setEditingSupUsuarioById((prev) => ({
+                                    ...prev,
+                                    [s.id]: e.target.value,
+                                  }))
+                                }
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter') {
+                                    e.preventDefault();
+                                    void handleSaveExistingSupUsuario(s);
+                                  }
+                                }}
+                                placeholder="usuario"
+                                className="w-40 px-2 py-1 text-xs font-mono-code bg-slate-50 border border-slate-200 rounded-md focus:bg-white focus:outline-none focus:border-amber-600"
+                              />
+                            </label>
+                            {userDirty && (
+                              <button
+                                type="button"
+                                onClick={() => void handleSaveExistingSupUsuario(s)}
+                                className="px-2.5 py-1 text-[11px] font-semibold text-white bg-amber-700 hover:bg-amber-800 rounded-md cursor-pointer whitespace-nowrap"
+                              >
+                                Guardar usuario
+                              </button>
+                            )}
+                            {rowFb && (
+                              <span
+                                className={`text-[11px] font-medium ${
+                                  rowFb.type === 'ok'
+                                    ? 'text-emerald-700'
+                                    : 'text-red-600'
+                                }`}
+                              >
+                                {rowFb.text}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+
+                <form
+                  onSubmit={handleAddSupervisor}
+                  className="pt-3 border-t border-slate-100 space-y-2.5"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <h3 className="text-xs font-bold text-slate-900 flex items-center gap-1.5">
+                      <UserPlus className="w-3.5 h-3.5 text-amber-700" />
+                      <span>
+                        Registrar supervisor y crear su usuario de acceso
+                      </span>
+                    </h3>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-end">
+                    <label className="sm:col-span-6 space-y-1">
+                      <span className="block text-[11px] font-medium text-slate-700">
+                        Nombre completo
+                      </span>
+                      <input
+                        type="text"
+                        value={newSupNombre}
+                        onChange={(e) => {
+                          const nextName = e.target.value;
+                          setNewSupNombre(nextName);
+                          if (!newSupUsuarioTouched) {
+                            setNewSupUsuario(
+                              nextName.trim()
+                                ? suggestUniqueSupervisorUsername(
+                                    nextName,
+                                    supervisores,
+                                    maestras,
+                                    profesoresExtraacademica,
+                                    undefined,
+                                    currentAdminUsuario
+                                  )
+                                : ''
+                            );
+                          }
+                          if (supFormFeedback) setSupFormFeedback(null);
+                        }}
+                        placeholder="Ej. Luisa Fernanda Gómez"
+                        className="w-full px-2.5 py-1.5 text-xs border border-slate-200 rounded-md focus:outline-none focus:border-amber-600"
+                      />
+                    </label>
+
+                    <label className="sm:col-span-6 space-y-1">
+                      <span className="block text-[11px] font-medium text-slate-700">
+                        Usuario de acceso
+                      </span>
+                      <div className="flex gap-1.5">
+                        <input
+                          type="text"
+                          value={newSupUsuario}
+                          onChange={(e) => {
+                            setNewSupUsuarioTouched(true);
+                            setNewSupUsuario(e.target.value);
+                            if (supFormFeedback) setSupFormFeedback(null);
+                          }}
+                          placeholder="ej. luisa.gomez"
+                          className="w-full min-w-0 px-2.5 py-1.5 text-xs font-mono-code border border-slate-200 rounded-md focus:outline-none focus:border-amber-600"
+                        />
+                        <button
+                          type="submit"
+                          className="px-3 py-1.5 text-xs font-semibold text-white bg-amber-700 hover:bg-amber-800 rounded-md cursor-pointer shrink-0 whitespace-nowrap"
+                        >
+                          Registrar
+                        </button>
+                      </div>
+                    </label>
+                  </div>
+
+                  {newSupUsuario.trim() && (
+                    <p className="text-[11px] text-slate-500">
+                      Usuario normalizado para iniciar sesión:{' '}
+                      <strong className="font-mono-code text-slate-800">
+                        {normalizeTeacherUsername(newSupUsuario) || '—'}
+                      </strong>
+                    </p>
+                  )}
+
+                  {supFormFeedback && (
+                    <div
+                      className={`p-2.5 rounded-lg border text-xs ${
+                        supFormFeedback.type === 'ok'
+                          ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                          : 'bg-red-50 border-red-200 text-red-900'
+                      }`}
+                    >
+                      {supFormFeedback.text}
+                    </div>
+                  )}
+                </form>
+              </div>
+            )}
+
             {onOpenClearDatabaseModal && (
               <div className="lg:col-span-12 bg-red-50/70 border border-red-200 rounded-xl p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                 <div className="flex items-start gap-3">
@@ -5106,8 +5935,8 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
                     <p className="text-xs text-red-800 mt-0.5 leading-relaxed">
                       Elimina todos los estudiantes, boletas e indicadores de la aplicación
                       {supabaseReady
-                        ? ' y de Supabase (también puedes incluir las cuentas de maestras y extraacadémicas)'
-                        : ' (con opción de incluir las maestras y extraacadémicas)'}
+                        ? ' y de Supabase (también puedes incluir las cuentas de maestras, extraacadémicas y supervisores)'
+                        : ' (con opción de incluir las maestras, extraacadémicas y supervisores)'}
                       . Requiere confirmación doble y frase de seguridad.
                     </p>
                     <p className="text-[11px] font-semibold text-red-900 mt-1 tabular-nums">
@@ -5116,6 +5945,9 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
                       indicadores en bancos · {maestras.length} maestras
                       {profesoresExtraacademica.length > 0
                         ? ` · ${profesoresExtraacademica.length} extraacadémica`
+                        : ''}
+                      {supervisores.length > 0
+                        ? ` · ${supervisores.length} supervisor${supervisores.length === 1 ? '' : 'es'}`
                         : ''}
                     </p>
                   </div>
@@ -5161,12 +5993,12 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
       ) : (
         /* Sección principal: Barra rápida de Fecha de entrega general + Lista + Boleta + Vista previa */
         <div className="flex-1 flex flex-col min-h-0 overflow-hidden">
-          {/* Barra siempre visible: Fecha de entrega general (maestra y admin) */}
+          {/* Barra siempre visible: Fecha de entrega general */}
           <form
             onSubmit={(e) => {
               e.preventDefault();
               applyGeneralFechaEntrega(
-                isAdmin || isMultiGradeTeacher
+                canViewAllGrades || isMultiGradeTeacher
                   ? generalFechaScope
                   : session.grado ?? '1er Grado',
                 generalFechaInput
@@ -5179,7 +6011,7 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
               <span className="text-xs font-semibold text-slate-800 whitespace-nowrap">
                 Fecha de entrega general:
               </span>
-              {!isAdmin && !isMultiGradeTeacher && (
+              {!canViewAllGrades && !isMultiGradeTeacher && (
                 <span className="text-[11px] font-medium text-blue-800 bg-blue-50 border border-blue-200 px-2 py-0.5 rounded-md whitespace-nowrap">
                   {session.grado}
                 </span>
@@ -5187,7 +6019,7 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
             </div>
 
             <div className="flex flex-wrap items-center gap-2 flex-1 sm:flex-initial justify-end">
-              {(isAdmin || isMultiGradeTeacher) && (
+              {(canViewAllGrades || isMultiGradeTeacher) && (
                 <select
                   value={generalFechaScope}
                   onChange={(e) => {
@@ -5200,7 +6032,7 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
                   className="px-2 py-1 text-xs bg-slate-50 border border-slate-200 rounded-md focus:outline-none focus:border-blue-600 cursor-pointer"
                 >
                   <option value="Todos">
-                    {isAdmin ? 'Todos los grados' : 'Todos mis niveles'}
+                    {canViewAllGrades ? 'Todos los grados' : 'Todos mis niveles'}
                   </option>
                   {availableGradosForUser.map((g) => (
                     <option key={g} value={g}>
@@ -5255,6 +6087,15 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
             </div>
           </form>
 
+          {isSupervisor && (
+            <div className="bg-amber-50 border-b border-amber-200 px-3 sm:px-5 py-1.5 flex items-center gap-2 text-[11px] text-amber-950 shrink-0">
+              <ShieldCheck className="w-3.5 h-3.5 text-amber-700 shrink-0" />
+              <span>
+                <strong>Modo Supervisión:</strong> ves todas las boletas, indicadores y evaluaciones (maestras y extraacadémicas). Cualquier modificación o evaluación pedirá confirmación antes de guardarse.
+              </span>
+            </div>
+          )}
+
           {/* Selector compacto de panel en móvil y tablet (< lg) */}
           <div className="lg:hidden bg-white border-b border-slate-200 px-2.5 py-1.5 shrink-0">
             <div className="grid grid-cols-3 gap-1 p-0.5 bg-slate-100 rounded-lg">
@@ -5304,7 +6145,7 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
             <div className="p-3 border-b border-slate-200 space-y-2.5">
               <div className="flex items-center justify-between gap-2">
                 <h2 className="text-xs font-bold text-slate-900">
-                  {isAdmin
+                  {canViewAllGrades
                     ? `Estudiantes (${scopedStudents.length})`
                     : isMultiGradeTeacher
                       ? `${isSharedInicialTeacher ? 'Ed. Inicial' : 'Mis Grados'} (${scopedStudents.length})`
@@ -5320,17 +6161,17 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
                 </button>
               </div>
 
-              {(isAdmin || isMultiGradeTeacher) && (
+              {(canViewAllGrades || isMultiGradeTeacher) && (
                 <div
                   className={`grid gap-1 p-0.5 bg-slate-100 rounded-md ${
-                    isAdmin ? 'grid-cols-5' : 'grid-cols-4'
+                    canViewAllGrades ? 'grid-cols-5' : 'grid-cols-4'
                   }`}
                 >
                   {(['Todos', ...availableGradosForUser] as const).map((g) => {
                     const shortLabel =
                       g === 'Todos'
                         ? 'Todos'
-                        : isAdmin
+                        : canViewAllGrades
                           ? g.replace(' Nivel', '°N').replace(' Grado', '°G')
                           : g.replace(' Nivel', '° Niv');
                     return (
@@ -5375,7 +6216,7 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
               >
                 <Download className="w-3.5 h-3.5 shrink-0" />
                 <span>
-                  {isAdmin || isMultiGradeTeacher
+                  {canViewAllGrades || isMultiGradeTeacher
                     ? 'Descargar por grado / todas'
                     : `Descargar todas (${roleAccessibleStudents.length})`}
                 </span>
@@ -5390,7 +6231,7 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
               >
                 <p className="text-xs font-semibold text-blue-950">
                   Registrar estudiante (
-                  {isAdmin || isMultiGradeTeacher ? newEstGrado : session.grado})
+                  {canViewAllGrades || isMultiGradeTeacher ? newEstGrado : session.grado})
                 </p>
                 <div className="grid grid-cols-2 gap-1.5">
                   <input
@@ -5436,7 +6277,7 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
                     className="col-span-3 px-2 py-1 text-xs bg-white border border-slate-200 rounded"
                   />
                 </div>
-                {(isAdmin || isMultiGradeTeacher) && (
+                {(canViewAllGrades || isMultiGradeTeacher) && (
                   <select
                     value={newEstGrado}
                     onChange={(e) =>
@@ -5568,7 +6409,25 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
                       </h2>
                       <p className="text-xs text-slate-500 mt-0.5">
                         {selectedStudent.grado} · Representante: {selectedStudent.representante}
+                        {canViewAllGrades && (
+                          <>
+                            {' · Maestra: '}
+                            <strong className="text-slate-700 font-semibold">
+                              {(maestrasByGrado.get(selectedStudent.grado) ?? []).join(', ') ||
+                                selectedBoleta.docenteNombre ||
+                                'Sin asignar'}
+                            </strong>
+                          </>
+                        )}
                       </p>
+                      <AdminAuditInfo
+                        isAdmin={isAdmin}
+                        audit={
+                          auditoriaActualizaciones?.boletas?.[selectedStudent.id]
+                        }
+                        label="Última actualización en boleta"
+                        className="mt-2"
+                      />
                     </div>
 
                     <div className="flex items-center gap-2">
@@ -5594,21 +6453,201 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
                   </div>
 
                   {/* 1. Datos personales del estudiante */}
+                  {(() => {
+                    const activeStudentValues =
+                      isSupervisor && supStudentDraft?.id === selectedStudent.id
+                        ? supStudentDraft
+                        : selectedStudent;
+                    const activeFechaEntregaValue =
+                      isSupervisor && supStudentDraft?.id === selectedStudent.id
+                        ? supFechaEntregaDraft
+                        : selectedBoleta.fechaEntrega;
+
+                    const applyStudentGradeChange = (
+                      baseStudent: Estudiante,
+                      nextG: GradoEscolar
+                    ) => {
+                      const nextGradeBank = gradeIndicatorsBank[nextG] ?? [];
+                      const applicableNextBank = nextGradeBank.filter((base) =>
+                        doesIndicatorApplyToStudent(base, baseStudent.id)
+                      );
+                      const mappedIndicadores: IndicadorEvaluado[] =
+                        applicableNextBank.map((base) => {
+                          const normDesc = normalizeIndicatorCompareText(
+                            base.descripcion
+                          );
+                          const prevMatch =
+                            selectedBoleta.indicadores.find(
+                              (ind) => ind.id === base.id
+                            ) ??
+                            selectedBoleta.indicadores.find(
+                              (ind) =>
+                                normalizeIndicatorCompareText(ind.descripcion) ===
+                                normDesc
+                            );
+                          return {
+                            id: base.id,
+                            area: base.area,
+                            descripcion: base.descripcion,
+                            nivel: prevMatch?.nivel ?? '',
+                            vineta: normalizeIndicadorVineta(base.vineta),
+                          };
+                        });
+                      onUpdateStudent({ ...baseStudent, grado: nextG });
+                      onUpdateBoleta({
+                        ...selectedBoleta,
+                        grado: nextG,
+                        fechaEntrega: activeFechaEntregaValue,
+                        indicadores:
+                          nextGradeBank.length > 0
+                            ? mappedIndicadores
+                            : selectedBoleta.indicadores,
+                      });
+                    };
+
+                    const updateStudentDraftOrCommit = (patch: Partial<Estudiante>) => {
+                      if (isSupervisor) {
+                        setSupStudentDraft((prev) =>
+                          prev && prev.id === selectedStudent.id
+                            ? { ...prev, ...patch }
+                            : { ...selectedStudent, ...patch }
+                        );
+                      } else {
+                        onUpdateStudent({ ...selectedStudent, ...patch });
+                      }
+                    };
+
+                    const updateFechaDraftOrCommit = (nextFecha: string) => {
+                      if (isSupervisor) {
+                        setSupFechaEntregaDraft(nextFecha);
+                      } else {
+                        onUpdateBoleta({
+                          ...selectedBoleta,
+                          fechaEntrega: nextFecha,
+                        });
+                      }
+                    };
+
+                    const isSupSection1Dirty =
+                      isSupervisor &&
+                      supStudentDraft?.id === selectedStudent.id &&
+                      (supStudentDraft.nombres !== selectedStudent.nombres ||
+                        supStudentDraft.apellidos !== selectedStudent.apellidos ||
+                        (supStudentDraft.tipoCedula ?? 'C.E.') !==
+                          (selectedStudent.tipoCedula ?? 'C.E.') ||
+                        (supStudentDraft.cedulaEscolar ?? '') !==
+                          (selectedStudent.cedulaEscolar ?? '') ||
+                        (supStudentDraft.seccion ?? 'A') !==
+                          (selectedStudent.seccion ?? 'A') ||
+                        supStudentDraft.representante !==
+                          selectedStudent.representante ||
+                        supStudentDraft.lugarNacimiento !==
+                          selectedStudent.lugarNacimiento ||
+                        supStudentDraft.fechaNacimiento !==
+                          selectedStudent.fechaNacimiento ||
+                        supStudentDraft.grado !== selectedStudent.grado ||
+                        supFechaEntregaDraft !== selectedBoleta.fechaEntrega);
+
+                    const handleSupervisorConfirmSection1 = () => {
+                      if (!isSupSection1Dirty || !supStudentDraft) return;
+                      const changedFields: string[] = [];
+                      if (
+                        supStudentDraft.nombres !== selectedStudent.nombres ||
+                        supStudentDraft.apellidos !== selectedStudent.apellidos
+                      ) {
+                        changedFields.push(
+                          `Nombre: ${supStudentDraft.nombres} ${supStudentDraft.apellidos}`
+                        );
+                      }
+                      if (
+                        (supStudentDraft.tipoCedula ?? 'C.E.') !==
+                          (selectedStudent.tipoCedula ?? 'C.E.') ||
+                        (supStudentDraft.cedulaEscolar ?? '') !==
+                          (selectedStudent.cedulaEscolar ?? '') ||
+                        (supStudentDraft.seccion ?? 'A') !==
+                          (selectedStudent.seccion ?? 'A')
+                      ) {
+                        changedFields.push(
+                          `Documento: ${supStudentDraft.tipoCedula ?? 'C.E.'} ${supStudentDraft.cedulaEscolar || 'S/N'} · Sec. ${supStudentDraft.seccion || 'A'}`
+                        );
+                      }
+                      if (
+                        supStudentDraft.representante !==
+                        selectedStudent.representante
+                      ) {
+                        changedFields.push(
+                          `Representante: ${supStudentDraft.representante}`
+                        );
+                      }
+                      if (
+                        supStudentDraft.lugarNacimiento !==
+                          selectedStudent.lugarNacimiento ||
+                        supStudentDraft.fechaNacimiento !==
+                          selectedStudent.fechaNacimiento
+                      ) {
+                        changedFields.push(
+                          `Nacimiento: ${supStudentDraft.lugarNacimiento} (${supStudentDraft.fechaNacimiento})`
+                        );
+                      }
+                      if (supStudentDraft.grado !== selectedStudent.grado) {
+                        changedFields.push(
+                          `Grado: ${selectedStudent.grado} → ${supStudentDraft.grado}`
+                        );
+                      }
+                      if (supFechaEntregaDraft !== selectedBoleta.fechaEntrega) {
+                        changedFields.push(
+                          `Fecha de entrega: ${supFechaEntregaDraft || 'Vacía'}`
+                        );
+                      }
+
+                      const draftSnapshot = { ...supStudentDraft };
+                      const fechaSnapshot = supFechaEntregaDraft;
+                      runWithSupervisorConfirm(
+                        {
+                          title: 'Confirmar edición de datos del alumno',
+                          description: `¿Deseas guardar los cambios realizados a ${selectedStudent.nombres} ${selectedStudent.apellidos}?`,
+                          details: changedFields,
+                          confirmLabel: 'Guardar cambios',
+                        },
+                        () => {
+                          if (draftSnapshot.grado !== selectedStudent.grado) {
+                            applyStudentGradeChange(
+                              draftSnapshot,
+                              draftSnapshot.grado
+                            );
+                          } else {
+                            onUpdateStudent(draftSnapshot);
+                            if (fechaSnapshot !== selectedBoleta.fechaEntrega) {
+                              onUpdateBoleta({
+                                ...selectedBoleta,
+                                fechaEntrega: fechaSnapshot,
+                              });
+                            }
+                          }
+                        }
+                      );
+                    };
+
+                    return (
                   <section className="bg-white border border-slate-200 rounded-xl p-4 space-y-3">
-                    <h3 className="text-xs font-bold text-slate-800">
-                      1. Datos del estudiante
-                    </h3>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <h3 className="text-xs font-bold text-slate-800">
+                        1. Datos del estudiante
+                      </h3>
+                      {isSupervisor && (
+                        <span className="text-[10px] font-medium text-amber-800 bg-amber-50 border border-amber-200 px-2 py-0.5 rounded">
+                          Requiere confirmación al guardar
+                        </span>
+                      )}
+                    </div>
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                       <label className="space-y-1">
                         <span className="text-[11px] text-slate-500">Nombres</span>
                         <input
                           type="text"
-                          value={selectedStudent.nombres}
+                          value={activeStudentValues.nombres}
                           onChange={(e) =>
-                            onUpdateStudent({
-                              ...selectedStudent,
-                              nombres: e.target.value,
-                            })
+                            updateStudentDraftOrCommit({ nombres: e.target.value })
                           }
                           className="w-full px-2.5 py-1.5 text-xs border border-slate-200 rounded-md focus:outline-none focus:border-blue-600"
                         />
@@ -5617,12 +6656,9 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
                         <span className="text-[11px] text-slate-500">Apellidos</span>
                         <input
                           type="text"
-                          value={selectedStudent.apellidos}
+                          value={activeStudentValues.apellidos}
                           onChange={(e) =>
-                            onUpdateStudent({
-                              ...selectedStudent,
-                              apellidos: e.target.value,
-                            })
+                            updateStudentDraftOrCommit({ apellidos: e.target.value })
                           }
                           className="w-full px-2.5 py-1.5 text-xs border border-slate-200 rounded-md focus:outline-none focus:border-blue-600"
                         />
@@ -5633,10 +6669,9 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
                             Tipo doc.
                           </span>
                           <select
-                            value={selectedStudent.tipoCedula ?? 'C.E.'}
+                            value={activeStudentValues.tipoCedula ?? 'C.E.'}
                             onChange={(e) =>
-                              onUpdateStudent({
-                                ...selectedStudent,
+                              updateStudentDraftOrCommit({
                                 tipoCedula: e.target.value as TipoCedula,
                               })
                             }
@@ -5648,16 +6683,15 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
                         </label>
                         <label className="col-span-5 space-y-1">
                           <span className="text-[11px] text-slate-500">
-                            {selectedStudent.tipoCedula === 'C.I.'
+                            {activeStudentValues.tipoCedula === 'C.I.'
                               ? 'C. I. (Identidad)'
                               : 'C. E. (Escolar)'}
                           </span>
                           <input
                             type="text"
-                            value={selectedStudent.cedulaEscolar ?? ''}
+                            value={activeStudentValues.cedulaEscolar ?? ''}
                             onChange={(e) =>
-                              onUpdateStudent({
-                                ...selectedStudent,
+                              updateStudentDraftOrCommit({
                                 cedulaEscolar: e.target.value,
                               })
                             }
@@ -5671,10 +6705,9 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
                           </span>
                           <input
                             type="text"
-                            value={selectedStudent.seccion ?? 'A'}
+                            value={activeStudentValues.seccion ?? 'A'}
                             onChange={(e) =>
-                              onUpdateStudent({
-                                ...selectedStudent,
+                              updateStudentDraftOrCommit({
                                 seccion: e.target.value,
                               })
                             }
@@ -5687,10 +6720,9 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
                         <span className="text-[11px] text-slate-500">Representante</span>
                         <input
                           type="text"
-                          value={selectedStudent.representante}
+                          value={activeStudentValues.representante}
                           onChange={(e) =>
-                            onUpdateStudent({
-                              ...selectedStudent,
+                            updateStudentDraftOrCommit({
                               representante: e.target.value,
                             })
                           }
@@ -5704,10 +6736,9 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
                           </span>
                           <input
                             type="text"
-                            value={selectedStudent.lugarNacimiento}
+                            value={activeStudentValues.lugarNacimiento}
                             onChange={(e) =>
-                              onUpdateStudent({
-                                ...selectedStudent,
+                              updateStudentDraftOrCommit({
                                 lugarNacimiento: e.target.value,
                               })
                             }
@@ -5720,10 +6751,9 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
                           </span>
                           <input
                             type="text"
-                            value={selectedStudent.fechaNacimiento}
+                            value={activeStudentValues.fechaNacimiento}
                             onChange={(e) =>
-                              onUpdateStudent({
-                                ...selectedStudent,
+                              updateStudentDraftOrCommit({
                                 fechaNacimiento: e.target.value,
                               })
                             }
@@ -5731,50 +6761,20 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
                           />
                         </label>
                       </div>
-                      {(isAdmin || isMultiGradeTeacher) && (
+                      {(canViewAllGrades || isMultiGradeTeacher) && (
                         <label className="space-y-1">
                           <span className="text-[11px] text-slate-500">
                             Grado / Nivel
                           </span>
                           <select
-                            value={selectedStudent.grado}
+                            value={activeStudentValues.grado}
                             onChange={(e) => {
                               const nextG = e.target.value as GradoEscolar;
-                              const nextGradeBank = gradeIndicatorsBank[nextG] ?? [];
-                              const applicableNextBank = nextGradeBank.filter((base) =>
-                                doesIndicatorApplyToStudent(base, selectedStudent.id)
-                              );
-                              const mappedIndicadores: IndicadorEvaluado[] =
-                                applicableNextBank.map((base) => {
-                                  const normDesc = normalizeIndicatorCompareText(
-                                    base.descripcion
-                                  );
-                                  const prevMatch =
-                                    selectedBoleta.indicadores.find(
-                                      (ind) => ind.id === base.id
-                                    ) ??
-                                    selectedBoleta.indicadores.find(
-                                      (ind) =>
-                                        normalizeIndicatorCompareText(ind.descripcion) ===
-                                        normDesc
-                                    );
-                                  return {
-                                    id: base.id,
-                                    area: base.area,
-                                    descripcion: base.descripcion,
-                                    nivel: prevMatch?.nivel ?? '',
-                                    vineta: normalizeIndicadorVineta(base.vineta),
-                                  };
-                                });
-                              onUpdateStudent({ ...selectedStudent, grado: nextG });
-                              onUpdateBoleta({
-                                ...selectedBoleta,
-                                grado: nextG,
-                                indicadores:
-                                  nextGradeBank.length > 0
-                                    ? mappedIndicadores
-                                    : selectedBoleta.indicadores,
-                              });
+                              if (isSupervisor) {
+                                updateStudentDraftOrCommit({ grado: nextG });
+                              } else {
+                                applyStudentGradeChange(selectedStudent, nextG);
+                              }
                             }}
                             className="w-full px-2.5 py-1.5 text-xs border border-slate-200 rounded-md bg-white"
                           >
@@ -5793,7 +6793,7 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
                             Fecha de entrega (esta boleta)
                           </span>
                           {generalFechaInput.trim() &&
-                            selectedBoleta.fechaEntrega.trim() !==
+                            activeFechaEntregaValue.trim() !==
                               generalFechaInput.trim() && (
                               <span className="text-[10px] font-semibold text-blue-800 bg-blue-50 border border-blue-200 px-1.5 py-0.5 rounded">
                                 Personalizada
@@ -5803,13 +6803,8 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
                         <div className="flex items-center border border-slate-200 rounded-md bg-white focus-within:border-blue-600 overflow-hidden">
                           <input
                             type="text"
-                            value={selectedBoleta.fechaEntrega}
-                            onChange={(e) =>
-                              onUpdateBoleta({
-                                ...selectedBoleta,
-                                fechaEntrega: e.target.value,
-                              })
-                            }
+                            value={activeFechaEntregaValue}
+                            onChange={(e) => updateFechaDraftOrCommit(e.target.value)}
                             placeholder="Ej. 12/12/2025"
                             className="w-full px-2.5 py-1.5 text-xs font-mono-code focus:outline-none"
                           />
@@ -5820,13 +6815,12 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
                             <Calendar className="w-3.5 h-3.5" />
                             <input
                               type="date"
-                              value={slashDateToIso(selectedBoleta.fechaEntrega)}
+                              value={slashDateToIso(activeFechaEntregaValue)}
                               onChange={(e) => {
                                 if (e.target.value) {
-                                  onUpdateBoleta({
-                                    ...selectedBoleta,
-                                    fechaEntrega: isoDateToSlash(e.target.value),
-                                  });
+                                  updateFechaDraftOrCommit(
+                                    isoDateToSlash(e.target.value)
+                                  );
                                 }
                               }}
                               className="absolute inset-0 opacity-0 cursor-pointer w-full h-full"
@@ -5836,30 +6830,27 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
                         </div>
                         <div className="flex flex-wrap items-center gap-3 pt-0.5">
                           {generalFechaInput.trim() &&
-                            selectedBoleta.fechaEntrega.trim() !==
+                            activeFechaEntregaValue.trim() !==
                               generalFechaInput.trim() && (
                               <button
                                 type="button"
                                 onClick={() =>
-                                  onUpdateBoleta({
-                                    ...selectedBoleta,
-                                    fechaEntrega: generalFechaInput.trim(),
-                                  })
+                                  updateFechaDraftOrCommit(generalFechaInput.trim())
                                 }
                                 className="text-[11px] font-medium text-blue-700 hover:underline cursor-pointer"
                               >
                                 Usar general ({generalFechaInput.trim()})
                               </button>
                             )}
-                          {selectedBoleta.fechaEntrega.trim() && (
+                          {activeFechaEntregaValue.trim() && (
                             <button
                               type="button"
                               onClick={() =>
                                 applyGeneralFechaEntrega(
-                                  isAdmin || isMultiGradeTeacher
+                                  canViewAllGrades || isMultiGradeTeacher
                                     ? selectedStudent.grado
                                     : session.grado ?? '1er Grado',
-                                  selectedBoleta.fechaEntrega
+                                  activeFechaEntregaValue
                                 )
                               }
                               className="text-[11px] font-medium text-slate-600 hover:text-blue-700 hover:underline cursor-pointer"
@@ -5870,7 +6861,47 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
                         </div>
                       </div>
                     </div>
+
+                    {isSupSection1Dirty && (
+                      <div className="pt-2.5 border-t border-amber-200 flex flex-wrap items-center justify-between gap-2 bg-amber-50/70 -mx-1 px-3 py-2 rounded-lg">
+                        <span className="text-[11px] font-medium text-amber-950">
+                          Tienes cambios pendientes sin confirmar en los datos del estudiante.
+                        </span>
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setSupStudentDraft({ ...selectedStudent });
+                              setSupFechaEntregaDraft(selectedBoleta.fechaEntrega);
+                            }}
+                            className="px-2.5 py-1 text-xs font-medium text-slate-700 bg-white hover:bg-slate-100 border border-slate-200 rounded-md cursor-pointer"
+                          >
+                            Cancelar
+                          </button>
+                          <button
+                            type="button"
+                            onClick={handleSupervisorConfirmSection1}
+                            className="inline-flex items-center gap-1.5 px-3 py-1 text-xs font-semibold text-white bg-amber-700 hover:bg-amber-800 rounded-md cursor-pointer"
+                          >
+                            <Save className="w-3.5 h-3.5" />
+                            <span>Guardar cambios</span>
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
+                    <AdminAuditInfo
+                      isAdmin={isAdmin}
+                      audit={
+                        auditoriaActualizaciones?.estudiantes?.[
+                          selectedStudent.id
+                        ]
+                      }
+                      label="Última edición de datos del alumno"
+                    />
                   </section>
+                    );
+                  })()}
 
                   {/* 2. Evaluación de indicadores agregados (solo marcar el literal con botones check) */}
                   {(() => {
@@ -5881,8 +6912,8 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
                       );
                     const totalIndicadoresCount =
                       selectedBoleta.indicadores.length + totalExtraApplicableCount;
-                    const canAdminEditExtra = Boolean(
-                      isAdmin && onUpdateExtraEvaluacion
+                    const canManageExtraEvaluacion = Boolean(
+                      canViewAllGrades && onUpdateExtraEvaluacion
                     );
                     const hasCustomStudentOrder = Boolean(
                       indicadoresOrdenPorEstudiante[selectedStudent.id]?.length
@@ -5907,6 +6938,17 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
                                 ? 'Marca el literal que corresponde a este estudiante. Arrastra desde el icono lateral o usa las flechas para ordenar los indicadores de esta boleta.'
                                 : 'Marca el literal que corresponde a este estudiante en cada indicador.'}
                             </p>
+                            {hasCustomStudentOrder && (
+                              <AdminAuditInfo
+                                isAdmin={isAdmin}
+                                audit={
+                                  auditoriaActualizaciones
+                                    ?.ordenPorEstudiante?.[selectedStudent.id]
+                                }
+                                label="Último ordenamiento en esta boleta"
+                                className="mt-1.5"
+                              />
+                            )}
                           </div>
 
                           <div className="flex flex-wrap items-center gap-1.5">
@@ -5914,9 +6956,17 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
                               <button
                                 type="button"
                                 onClick={() =>
-                                  void onSaveStudentIndicatorsOrder(
-                                    selectedStudent.id,
-                                    null
+                                  runWithSupervisorConfirm(
+                                    {
+                                      title: 'Confirmar restauración de orden',
+                                      description: `¿Deseas volver al orden general del grado para la boleta de ${selectedStudent.nombres} ${selectedStudent.apellidos}?`,
+                                      confirmLabel: 'Restaurar orden',
+                                    },
+                                    () =>
+                                      onSaveStudentIndicatorsOrder(
+                                        selectedStudent.id,
+                                        null
+                                      )
                                   )
                                 }
                                 title="Volver a usar el orden general configurado para el grado"
@@ -5949,7 +6999,7 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
                             <button
                               type="button"
                               onClick={() => {
-                                if (isAdmin || isMultiGradeTeacher) {
+                                if (canViewAllGrades || isMultiGradeTeacher) {
                                   handleSelectBankGrade(selectedStudent.grado, true);
                                 } else {
                                   setActiveSection('indicadores');
@@ -6233,7 +7283,7 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
                               <button
                                 type="button"
                                 onClick={() => {
-                                  if (isAdmin || isMultiGradeTeacher) {
+                                  if (canViewAllGrades || isMultiGradeTeacher) {
                                     handleSelectBankGrade(selectedStudent.grado, true);
                                   } else {
                                     setActiveSection('indicadores');
@@ -6307,9 +7357,22 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
                             const nextEntries = [...unifiedEvalEntries];
                             const [moved] = nextEntries.splice(fromIdx, 1);
                             nextEntries.splice(toIdx, 0, moved);
-                            void onSaveStudentIndicatorsOrder(
-                              selectedStudent.id,
-                              nextEntries.map((item) => item.id)
+                            const movedDesc =
+                              moved.kind === 'grade'
+                                ? moved.ind.descripcion
+                                : moved.ind.descripcion;
+                            runWithSupervisorConfirm(
+                              {
+                                title: 'Confirmar reordenamiento en boleta',
+                                description: `¿Deseas mover este indicador de la posición #${fromIdx + 1} a la #${toIdx + 1} en la boleta de ${selectedStudent.nombres} ${selectedStudent.apellidos}?`,
+                                details: [movedDesc],
+                                confirmLabel: 'Aplicar orden',
+                              },
+                              () =>
+                                onSaveStudentIndicatorsOrder(
+                                  selectedStudent.id,
+                                  nextEntries.map((item) => item.id)
+                                )
                             );
                           };
 
@@ -6421,7 +7484,7 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
                                             <button
                                               type="button"
                                               onClick={() => {
-                                                if (isAdmin || isMultiGradeTeacher) {
+                                                if (canViewAllGrades || isMultiGradeTeacher) {
                                                   handleSelectBankGrade(
                                                     selectedStudent.grado,
                                                     true
@@ -6502,6 +7565,30 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
                                           )
                                         }
                                       />
+
+                                      {isAdmin && (
+                                        <div className="space-y-1">
+                                          <AdminAuditInfo
+                                            isAdmin={isAdmin}
+                                            audit={
+                                              auditoriaActualizaciones
+                                                ?.indicadoresEvaluados?.[
+                                                `${selectedStudent.id}::${ind.id}`
+                                              ]
+                                            }
+                                            label="Última estimación"
+                                          />
+                                          <AdminAuditInfo
+                                            isAdmin={isAdmin}
+                                            audit={
+                                              bankMatch?.actualizadoPor ??
+                                              auditoriaActualizaciones
+                                                ?.indicadoresBanco?.[ind.id]
+                                            }
+                                            label="Indicador editado por"
+                                          />
+                                        </div>
+                                      )}
                                     </div>
                                   );
                                 }
@@ -6599,7 +7686,7 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
                                       </div>
 
                                       <div className="flex flex-wrap items-center gap-2">
-                                        {canAdminEditExtra && (
+                                        {canManageExtraEvaluacion && (
                                           <button
                                             type="button"
                                             onClick={() => {
@@ -6616,14 +7703,26 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
                                             Editar en banco
                                           </button>
                                         )}
-                                        {canAdminEditExtra && nivel && (
+                                        {canManageExtraEvaluacion && nivel && (
                                           <button
                                             type="button"
                                             onClick={() =>
-                                              onUpdateExtraEvaluacion?.(
-                                                selectedStudent.id,
-                                                ind.id,
-                                                ''
+                                              runWithSupervisorConfirm(
+                                                {
+                                                  title: 'Confirmar limpieza de estimación',
+                                                  description: `¿Deseas quitar la estimación de ${materia} para ${selectedStudent.nombres} ${selectedStudent.apellidos}?`,
+                                                  details: [
+                                                    ind.descripcion,
+                                                    `Estimación actual: ${nivel} → Sin evaluar`,
+                                                  ],
+                                                  confirmLabel: 'Limpiar estimación',
+                                                },
+                                                () =>
+                                                  onUpdateExtraEvaluacion?.(
+                                                    selectedStudent.id,
+                                                    ind.id,
+                                                    ''
+                                                  )
                                               )
                                             }
                                             className="text-[11px] font-medium text-slate-500 hover:text-red-600 hover:underline cursor-pointer"
@@ -6686,21 +7785,57 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
 
                                     <LiteralCheckGroup
                                       label={
-                                        canAdminEditExtra
+                                        canManageExtraEvaluacion
                                           ? `Estimación para Indicador #${displayNum} (${materia}):`
                                           : `Estimación de ${materia} (Solo lectura):`
                                       }
                                       value={nivel}
                                       vineta={vineta}
-                                      disabled={!canAdminEditExtra}
+                                      disabled={!canManageExtraEvaluacion}
                                       onChange={(nextNivel) =>
-                                        onUpdateExtraEvaluacion?.(
-                                          selectedStudent.id,
-                                          ind.id,
-                                          nextNivel
+                                        runWithSupervisorConfirm(
+                                          {
+                                            title: 'Confirmar estimación extraacadémica',
+                                            description: `¿Deseas asignar "${nextNivel}" en ${materia} para ${selectedStudent.nombres} ${selectedStudent.apellidos}?`,
+                                            details: [
+                                              ind.descripcion,
+                                              `Estimación: ${nivel || 'Sin evaluar'} → ${nextNivel}`,
+                                            ],
+                                            confirmLabel: 'Confirmar estimación',
+                                          },
+                                          () =>
+                                            onUpdateExtraEvaluacion?.(
+                                              selectedStudent.id,
+                                              ind.id,
+                                              nextNivel
+                                            )
                                         )
                                       }
                                     />
+
+                                    {isAdmin && (
+                                      <div className="space-y-1">
+                                        <AdminAuditInfo
+                                          isAdmin={isAdmin}
+                                          audit={
+                                            auditoriaActualizaciones
+                                              ?.indicadoresEvaluados?.[
+                                              `${selectedStudent.id}::${ind.id}`
+                                            ]
+                                          }
+                                          label="Última estimación"
+                                        />
+                                        <AdminAuditInfo
+                                          isAdmin={isAdmin}
+                                          audit={
+                                            ind.actualizadoPor ??
+                                            auditoriaActualizaciones
+                                              ?.indicadoresBanco?.[ind.id]
+                                          }
+                                          label="Indicador editado por"
+                                        />
+                                      </div>
+                                    )}
                                   </div>
                                 );
                               })}
@@ -6712,23 +7847,95 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
                   })()}
 
                   {/* 3. Recomendaciones */}
-                  <section className="bg-white border border-slate-200 rounded-xl p-4 space-y-2">
-                    <h3 className="text-xs font-bold text-slate-800">
-                      3. Observaciones y recomendaciones
-                    </h3>
+                  {(() => {
+                    const activeRecomendacionesValue =
+                      isSupervisor && supStudentDraft?.id === selectedStudent.id
+                        ? supRecomendacionesDraft
+                        : selectedBoleta.recomendaciones;
+                    const isSupRecDirty =
+                      isSupervisor &&
+                      supStudentDraft?.id === selectedStudent.id &&
+                      supRecomendacionesDraft !== selectedBoleta.recomendaciones;
+
+                    return (
+                  <section className="bg-white border border-slate-200 rounded-xl p-4 space-y-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <h3 className="text-xs font-bold text-slate-800">
+                        3. Observaciones y recomendaciones
+                      </h3>
+                      {isSupervisor && (
+                        <span className="text-[10px] font-medium text-amber-800 bg-amber-50 border border-amber-200 px-2 py-0.5 rounded">
+                          Requiere confirmación al guardar
+                        </span>
+                      )}
+                    </div>
                     <AutoGrowTextarea
                       disallowLineBreaks
-                      value={selectedBoleta.recomendaciones}
-                      onValueChange={(val) =>
-                        onUpdateBoleta({
-                          ...selectedBoleta,
-                          recomendaciones: val,
-                        })
-                      }
+                      value={activeRecomendacionesValue}
+                      onValueChange={(val) => {
+                        if (isSupervisor) {
+                          setSupRecomendacionesDraft(val);
+                        } else {
+                          onUpdateBoleta({
+                            ...selectedBoleta,
+                            recomendaciones: val,
+                          });
+                        }
+                      }}
                       placeholder="Escribe las recomendaciones pedagógicas para el estudiante y representante..."
                       className="w-full px-3 py-2 text-xs border border-slate-200 rounded-lg focus:outline-none focus:border-blue-600"
                     />
+                    {isSupRecDirty && (
+                      <div className="pt-2 border-t border-amber-200 flex flex-wrap items-center justify-between gap-2 bg-amber-50/70 px-3 py-2 rounded-lg">
+                        <span className="text-[11px] font-medium text-amber-950">
+                          Observaciones modificadas pendientes por confirmar.
+                        </span>
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setSupRecomendacionesDraft(
+                                selectedBoleta.recomendaciones
+                              )
+                            }
+                            className="px-2.5 py-1 text-xs font-medium text-slate-700 bg-white hover:bg-slate-100 border border-slate-200 rounded-md cursor-pointer"
+                          >
+                            Cancelar
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const recSnapshot = supRecomendacionesDraft;
+                              runWithSupervisorConfirm(
+                                {
+                                  title: 'Confirmar observaciones y recomendaciones',
+                                  description: `¿Deseas guardar las observaciones de la boleta de ${selectedStudent.nombres} ${selectedStudent.apellidos}?`,
+                                  details: [
+                                    recSnapshot.trim()
+                                      ? recSnapshot.trim()
+                                      : '(Observaciones vacías)',
+                                  ],
+                                  confirmLabel: 'Guardar recomendaciones',
+                                },
+                                () => {
+                                  onUpdateBoleta({
+                                    ...selectedBoleta,
+                                    recomendaciones: recSnapshot,
+                                  });
+                                }
+                              );
+                            }}
+                            className="inline-flex items-center gap-1.5 px-3 py-1 text-xs font-semibold text-white bg-amber-700 hover:bg-amber-800 rounded-md cursor-pointer"
+                          >
+                            <Save className="w-3.5 h-3.5" />
+                            <span>Guardar recomendaciones</span>
+                          </button>
+                        </div>
+                      </div>
+                    )}
                   </section>
+                    );
+                  })()}
                 </div>
 
                 {/* Columna derecha en escritorio / pestaña Documento en móvil: Boleta en vivo (SOLO LECTURA) */}
@@ -6750,11 +7957,25 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
                     <button
                       type="button"
                       onClick={() => setPreviewCollapsed(false)}
-                      title="Ver vista previa"
+                      title={
+                        previewOverflow?.isOverflowing
+                          ? `Atención: la boleta excede 1 página (+${previewOverflow.excessMm.toFixed(1)} mm)`
+                          : 'Ver vista previa'
+                      }
                       aria-label="Ver vista previa"
-                      className="w-10 h-10 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 flex items-center justify-center transition-colors cursor-pointer"
+                      className={`relative w-10 h-10 rounded-lg border flex items-center justify-center transition-colors cursor-pointer ${
+                        previewOverflow?.isOverflowing
+                          ? 'bg-red-50 hover:bg-red-100 text-red-700 border-red-300'
+                          : 'bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border-indigo-200'
+                      }`}
                     >
                       <Eye className="w-4 h-4" />
+                      {previewOverflow?.isOverflowing && (
+                        <span
+                          aria-hidden="true"
+                          className="absolute -top-1 -right-1 w-3 h-3 rounded-full bg-red-600 ring-2 ring-white"
+                        />
+                      )}
                     </button>
 
                     <button
@@ -6859,6 +8080,19 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
                       </div>
                     )}
 
+                    {previewOverflow?.isOverflowing && (
+                      <div
+                        role="alert"
+                        className="bg-red-600 text-white border-b border-red-700 px-4 py-2 text-xs flex items-start gap-2 shrink-0"
+                      >
+                        <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                        <span>
+                          <strong>Excede 1 página (+{previewOverflow.excessMm.toFixed(1)} mm):</strong>{' '}
+                          la boleta debe caber en una sola hoja. Reduce textos o ajusta el espacio en la plantilla.
+                        </span>
+                      </div>
+                    )}
+
                     <div className="flex-1 overflow-auto drafting-desk-bg p-5 flex justify-center items-start">
                       <BoletaPreviewSheet
                         template={activeTemplate}
@@ -6866,6 +8100,7 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
                         estudiante={selectedStudent}
                         boleta={selectedBoletaForDocument ?? selectedBoleta}
                         zoom={0.56}
+                        onOverflowChange={setPreviewOverflow}
                       />
                     </div>
 
@@ -6956,6 +8191,19 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
               </div>
             </div>
 
+            {previewOverflow?.isOverflowing && (
+              <div
+                role="alert"
+                className="px-5 py-2.5 bg-red-600 text-white text-xs flex items-center gap-2 shrink-0"
+              >
+                <AlertTriangle className="w-4 h-4 shrink-0" />
+                <span>
+                  <strong>¡Atención! Excede 1 página (+{previewOverflow.excessMm.toFixed(1)} mm):</strong>{' '}
+                  el contenido marcado en rojo sobrepasa el límite de una hoja.
+                </span>
+              </div>
+            )}
+
             <div className="flex-1 overflow-auto drafting-desk-bg p-6">
               <BoletaPreviewSheet
                 template={activeTemplate}
@@ -6963,6 +8211,7 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
                 estudiante={selectedStudent}
                 boleta={selectedBoletaForDocument ?? selectedBoleta}
                 zoom={0.85}
+                onOverflowChange={setPreviewOverflow}
               />
             </div>
           </div>
@@ -7371,7 +8620,7 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
                     Descargar boletas en lote
                   </h3>
                   <p className="text-[11px] text-slate-500 mt-0.5">
-                    {isAdmin
+                    {canViewAllGrades
                       ? 'Descarga un grado específico o todos los grados del plantel.'
                       : isMultiGradeTeacher
                         ? 'Descarga un nivel específico o todos tus niveles asignados.'
@@ -7391,7 +8640,7 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
             </div>
 
             <div className="p-4 sm:p-5 space-y-4">
-              {isAdmin || isMultiGradeTeacher ? (
+              {canViewAllGrades || isMultiGradeTeacher ? (
                 <label className="block space-y-1.5">
                   <span className="text-xs font-semibold text-slate-800">
                     Grado / Alcance a descargar
@@ -7408,7 +8657,7 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
                     className="w-full px-3 py-2 text-xs bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-blue-700 cursor-pointer"
                   >
                     <option value="Todos">
-                      {isAdmin
+                      {canViewAllGrades
                         ? `Todos los grados (${roleAccessibleStudents.length} boletas)`
                         : `Todos mis niveles (${roleAccessibleStudents.length} boletas)`}
                     </option>
@@ -7538,6 +8787,157 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
                       <Download className="w-3.5 h-3.5" />
                       <span>
                         Descargar ({batchTargetEntries.length})
+                      </span>
+                    </>
+                  )}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal obligatorio de confirmación para acciones de Supervisor */}
+      {pendingSupervisorConfirm && (
+        <div
+          className="fixed inset-0 z-[60] bg-slate-900/60 backdrop-blur-[1px] flex items-center justify-center p-3 sm:p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="supervisor-confirm-modal-title"
+          onClick={() => {
+            if (supervisorConfirmBusy) return;
+            pendingSupervisorConfirm.onCancel?.();
+            setPendingSupervisorConfirm(null);
+          }}
+          onKeyDown={(e) => {
+            if (e.key === 'Escape' && !supervisorConfirmBusy) {
+              pendingSupervisorConfirm.onCancel?.();
+              setPendingSupervisorConfirm(null);
+            }
+          }}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className={`w-full max-w-md bg-white rounded-xl border shadow-2xl overflow-hidden ${
+              pendingSupervisorConfirm.danger
+                ? 'border-red-200'
+                : 'border-amber-200'
+            }`}
+          >
+            <div
+              className={`px-4 sm:px-5 py-3.5 border-b flex items-start justify-between gap-3 ${
+                pendingSupervisorConfirm.danger
+                  ? 'bg-red-50 border-red-100'
+                  : 'bg-amber-50 border-amber-200'
+              }`}
+            >
+              <div className="flex items-start gap-2.5">
+                <div
+                  className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 mt-0.5 ${
+                    pendingSupervisorConfirm.danger
+                      ? 'bg-red-100 text-red-700'
+                      : 'bg-amber-100 text-amber-800'
+                  }`}
+                >
+                  <ShieldCheck className="w-4 h-4" />
+                </div>
+                <div>
+                  <h3
+                    id="supervisor-confirm-modal-title"
+                    className={`text-sm font-bold ${
+                      pendingSupervisorConfirm.danger
+                        ? 'text-red-950'
+                        : 'text-amber-950'
+                    }`}
+                  >
+                    {pendingSupervisorConfirm.title}
+                  </h3>
+                  <p
+                    className={`text-[11px] mt-0.5 ${
+                      pendingSupervisorConfirm.danger
+                        ? 'text-red-800'
+                        : 'text-amber-800'
+                    }`}
+                  >
+                    Confirmación obligatoria de supervisión
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={supervisorConfirmBusy}
+                onClick={() => {
+                  pendingSupervisorConfirm.onCancel?.();
+                  setPendingSupervisorConfirm(null);
+                }}
+                aria-label="Cancelar operación"
+                className="p-1 text-slate-400 hover:text-slate-700 rounded-md cursor-pointer disabled:opacity-40"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-4 sm:p-5 space-y-3.5">
+              <p className="text-xs text-slate-800 leading-relaxed">
+                {pendingSupervisorConfirm.description}
+              </p>
+
+              {pendingSupervisorConfirm.details &&
+                pendingSupervisorConfirm.details.length > 0 && (
+                  <ul className="p-3 rounded-lg bg-slate-50 border border-slate-200 space-y-1 text-[11px] text-slate-700 max-h-40 overflow-y-auto">
+                    {pendingSupervisorConfirm.details.map((detail, idx) => (
+                      <li key={idx} className="leading-snug">
+                        • {detail}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+
+              <p className="text-[11px] text-slate-500">
+                Si realizaste este cambio por error, pulsa <strong>Cancelar</strong> y no se guardará nada.
+              </p>
+
+              <div className="flex flex-col-reverse sm:flex-row sm:justify-end gap-2 pt-2 border-t border-slate-100">
+                <button
+                  type="button"
+                  disabled={supervisorConfirmBusy}
+                  onClick={() => {
+                    pendingSupervisorConfirm.onCancel?.();
+                    setPendingSupervisorConfirm(null);
+                  }}
+                  className="w-full sm:w-auto px-3.5 py-2 text-xs font-medium text-slate-700 bg-white hover:bg-slate-100 border border-slate-200 rounded-lg cursor-pointer disabled:opacity-45"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="button"
+                  disabled={supervisorConfirmBusy}
+                  onClick={async () => {
+                    setSupervisorConfirmBusy(true);
+                    try {
+                      await pendingSupervisorConfirm.onConfirm();
+                      setPendingSupervisorConfirm(null);
+                    } finally {
+                      setSupervisorConfirmBusy(false);
+                    }
+                  }}
+                  className={`w-full sm:w-auto flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-semibold text-white rounded-lg cursor-pointer disabled:opacity-50 ${
+                    pendingSupervisorConfirm.danger
+                      ? 'bg-red-600 hover:bg-red-700'
+                      : 'bg-amber-700 hover:bg-amber-800'
+                  }`}
+                >
+                  {supervisorConfirmBusy ? (
+                    <>
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      <span>Guardando...</span>
+                    </>
+                  ) : (
+                    <>
+                      <Check className="w-3.5 h-3.5" />
+                      <span>
+                        {pendingSupervisorConfirm.confirmLabel ||
+                          'Confirmar cambio'}
                       </span>
                     </>
                   )}

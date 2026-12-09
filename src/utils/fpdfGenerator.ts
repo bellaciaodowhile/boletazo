@@ -11,7 +11,9 @@ import {
 import {
   PAPER_PRESETS,
   extractDynamicFieldsFromElements,
+  getElementVisualHeightMm,
   getPageDimensionsMm,
+  getTableBodyHeightMm,
   getTableCellWidthMm,
 } from './paperSizes';
 
@@ -265,7 +267,9 @@ function emitTableElement(
   pageWidthMm: number,
   pageBottomLimit: number,
   margins: { top: number; right: number; left: number },
-  minBelowYMm: number
+  minBelowYMm: number,
+  designGapMm: number,
+  belowBlockHeightMm: number
 ): string[] {
   const lines: string[] = [];
   lines.push(`    // Tabla: ${el.name.replace(/\n/g, ' ')}`);
@@ -453,13 +457,13 @@ function emitTableElement(
 
     if (Number.isFinite(minBelowYMm)) {
       lines.push('');
-      lines.push(`    // Ajustar desplazamiento vertical para firmas ubicadas debajo de la tabla`);
-      lines.push(`    $yFirmasDeseado = $yTabla + 14;`);
-      lines.push(`    if ($yFirmasDeseado + 20 > ${formatNum(pageBottomLimit)}) {`);
+      lines.push(`    // Ajustar desplazamiento vertical para elementos ubicados debajo de la tabla`);
+      lines.push(`    $yFirmasDeseado = $yTabla + ${formatNum(designGapMm)};`);
+      lines.push(`    if ($yFirmasDeseado + ${formatNum(belowBlockHeightMm)} > ${formatNum(pageBottomLimit)}) {`);
       lines.push(`        $pdf->AddPage();`);
-      lines.push(`        $desplazamientoY = ${formatNum(Math.max(18, margins.top + 6) - minBelowYMm)};`);
+      lines.push(`        $desplazamientoY = ${formatNum(Math.max(12, margins.top) - minBelowYMm)};`);
       lines.push(`    } else {`);
-      lines.push(`        $desplazamientoY = max(0.0, $yFirmasDeseado - ${formatNum(minBelowYMm)});`);
+      lines.push(`        $desplazamientoY = $yFirmasDeseado - ${formatNum(minBelowYMm)};`);
       lines.push(`    }`);
     }
 
@@ -507,12 +511,30 @@ export function generateSingleFileFpdfPhp(doc: TemplateDocument): string {
   const dynTable = doc.elements.find(
     (e) => e.type === 'table' && e.dynamicRowsKey === 'indicadores'
   ) as TableElement | undefined;
-  const dynTableThresholdMm = dynTable ? dynTable.yMm + dynTable.heightMm - 2 : Infinity;
-  const belowEls = dynTable
-    ? doc.elements.filter((e) => e.id !== dynTable.id && e.yMm >= dynTableThresholdMm)
-    : [];
+  const dynTableBodyBottomMm = dynTable
+    ? dynTable.yMm + Math.max(dynTable.heightMm, getTableBodyHeightMm(dynTable))
+    : Infinity;
+  const dynTableThresholdMm = dynTable ? dynTableBodyBottomMm - 2 : Infinity;
+  const isBelowElement = (el: CanvasElement) =>
+    Boolean(dynTable) && el.id !== dynTable?.id && el.yMm >= dynTableThresholdMm;
+  const belowEls = doc.elements.filter(isBelowElement);
   const minBelowYMm =
     belowEls.length > 0 ? Math.min(...belowEls.map((e) => e.yMm)) : Infinity;
+  const designTableVisualBottomMm = dynTable
+    ? dynTable.yMm + getElementVisualHeightMm(dynTable)
+    : Infinity;
+  const designGapMm =
+    dynTable && Number.isFinite(minBelowYMm)
+      ? Math.max(0, minBelowYMm - designTableVisualBottomMm)
+      : 0;
+  const belowBlockHeightMm =
+    belowEls.length > 0 && Number.isFinite(minBelowYMm)
+      ? Math.max(
+          4,
+          Math.max(...belowEls.map((e) => e.yMm + getElementVisualHeightMm(e))) -
+            minBelowYMm
+        )
+      : 20;
 
   const detectedFields = extractDynamicFieldsFromElements(doc.elements);
   const presetInfo = PAPER_PRESETS[doc.page.preset] ?? PAPER_PRESETS.a4;
@@ -522,10 +544,16 @@ export function generateSingleFileFpdfPhp(doc: TemplateDocument): string {
     return `        ${phpString(field)} => ${phpString(sampleVal)},`;
   });
 
+  const orderedElements = dynTable
+    ? [
+        ...doc.elements.filter((el) => !isBelowElement(el)),
+        ...doc.elements.filter((el) => isBelowElement(el)),
+      ]
+    : doc.elements;
+
   const bodyLines: string[] = [];
-  for (const el of doc.elements) {
-    const isBelowDynTable =
-      Boolean(dynTable) && el.id !== dynTable?.id && el.yMm >= dynTableThresholdMm;
+  for (const el of orderedElements) {
+    const isBelowDynTable = isBelowElement(el);
     if (el.type === 'text') {
       bodyLines.push(...emitTextElement(el, isBelowDynTable));
     } else if (el.type === 'line' || el.type === 'rect') {
@@ -539,7 +567,9 @@ export function generateSingleFileFpdfPhp(doc: TemplateDocument): string {
           widthMm,
           pageBottomLimit,
           doc.page.margins,
-          minBelowYMm
+          minBelowYMm,
+          designGapMm,
+          belowBlockHeightMm
         )
       );
     }

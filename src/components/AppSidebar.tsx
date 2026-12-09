@@ -72,18 +72,22 @@ export const AppSidebar: React.FC<AppSidebarProps> = ({
   onLogout,
 }) => {
   const isAdmin = session.role === 'admin';
+  const isSupervisor = session.role === 'supervisor';
   const isExtra = session.role === 'extraacademica';
   const sessionGrados = getSessionGrados(session);
   const isSharedInicialTeacher =
     !isAdmin &&
+    !isSupervisor &&
     !isExtra &&
     sessionGrados.length > 1 &&
     sessionGrados.every((g) => isInicialNivel(g));
   const teacherScopeLabel = isExtra
     ? `${session.materiaExtraacademica ?? 'Extraacadémica'} · Todos los grados`
-    : isSharedInicialTeacher
-      ? 'Educación Inicial (1er-3er Nivel)'
-      : session.grado ?? 'Sin grado asignado';
+    : isSupervisor
+      ? 'Supervisión · Todos los grados y áreas'
+      : isSharedInicialTeacher
+        ? 'Educación Inicial (1er-3er Nivel)'
+        : session.grado ?? 'Sin grado asignado';
 
   useEffect(() => {
     if (!mobileOpen) return;
@@ -136,9 +140,11 @@ export const AppSidebar: React.FC<AppSidebarProps> = ({
     const collapsedDesktop = !isMobileDrawer && !desktopOpen;
     const userBadgeClass = isAdmin
       ? 'bg-blue-700 text-white'
-      : isExtra
-        ? 'bg-indigo-700 text-white'
-        : 'bg-emerald-700 text-white';
+      : isSupervisor
+        ? 'bg-amber-600 text-white'
+        : isExtra
+          ? 'bg-indigo-700 text-white'
+          : 'bg-emerald-700 text-white';
 
     return (
       <>
@@ -172,7 +178,7 @@ export const AppSidebar: React.FC<AppSidebarProps> = ({
             </button>
 
             <div
-              title={`${isAdmin ? 'Administrador' : isExtra ? 'Extraacadémica' : 'Maestra'}: ${session.displayName} (@${session.usuario})${!isAdmin ? ` · ${teacherScopeLabel}` : ''}`}
+              title={`${isAdmin ? 'Administrador' : isSupervisor ? 'Supervisor' : isExtra ? 'Extraacadémica' : 'Maestra'}: ${session.displayName} (@${session.usuario})${!isAdmin ? ` · ${teacherScopeLabel}` : ''}`}
               className={`w-9 h-9 rounded-lg flex items-center justify-center text-xs font-bold shrink-0 shadow-2xs ${userBadgeClass}`}
             >
               {getInitials(session.displayName)}
@@ -193,6 +199,8 @@ export const AppSidebar: React.FC<AppSidebarProps> = ({
                   <div className="flex items-center gap-1.5 min-w-0">
                     {isAdmin ? (
                       <ShieldCheck className="w-3.5 h-3.5 text-blue-700 shrink-0" />
+                    ) : isSupervisor ? (
+                      <ShieldCheck className="w-3.5 h-3.5 text-amber-600 shrink-0" />
                     ) : isExtra ? (
                       <ListChecks className="w-3.5 h-3.5 text-indigo-700 shrink-0" />
                     ) : (
@@ -201,9 +209,11 @@ export const AppSidebar: React.FC<AppSidebarProps> = ({
                     <span className="text-[11px] font-bold uppercase tracking-wide text-slate-600 truncate">
                       {isAdmin
                         ? 'Administrador'
-                        : isExtra
-                          ? 'Extraacadémica'
-                          : 'Maestra'}
+                        : isSupervisor
+                          ? 'Supervisor'
+                          : isExtra
+                            ? 'Extraacadémica'
+                            : 'Maestra'}
                     </span>
                   </div>
 
@@ -259,7 +269,7 @@ export const AppSidebar: React.FC<AppSidebarProps> = ({
         {/* Opciones del menú lateral */}
         <nav
           aria-label="Menú principal"
-          className={`flex-1 overflow-y-auto ${
+          className={`flex-1 min-h-0 overflow-y-auto ${
             collapsedDesktop ? 'px-2 py-3 space-y-2' : 'px-3 py-3 space-y-5'
           }`}
         >
@@ -317,7 +327,7 @@ export const AppSidebar: React.FC<AppSidebarProps> = ({
                 )}
 
                 {renderNavButton(
-                  isAdmin ? 'Indicadores por grado' : 'Indicadores del grado',
+                  isAdmin || isSupervisor ? 'Indicadores por grado' : 'Indicadores del grado',
                   <ListChecks className="w-4 h-4" />,
                   activeTab === 'boletas' && schoolSection === 'indicadores',
                   () =>
@@ -330,7 +340,7 @@ export const AppSidebar: React.FC<AppSidebarProps> = ({
                 {isAdmin && (
                   <>
                     {renderNavButton(
-                      'Directora y Maestras',
+                      'Perfiles',
                       <UserCog className="w-4 h-4" />,
                       activeTab === 'boletas' && schoolSection === 'plantel_maestras',
                       () =>
@@ -386,6 +396,7 @@ export const AppSidebar: React.FC<AppSidebarProps> = ({
                 )}
 
                 {!isAdmin &&
+                  !isSupervisor &&
                   renderNavButton(
                     'Mis datos de maestra',
                     <UserCog className="w-4 h-4" />,
@@ -433,7 +444,11 @@ export const AppSidebar: React.FC<AppSidebarProps> = ({
         {/* Pie del Sidebar */}
         <div
           className={`${
-            collapsedDesktop ? 'p-2 flex justify-center' : 'p-3'
+            collapsedDesktop
+              ? 'p-2 flex justify-center'
+              : isMobileDrawer
+                ? 'p-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]'
+                : 'p-3'
           } border-t border-slate-200 shrink-0 bg-white`}
         >
           <button
@@ -477,7 +492,7 @@ export const AppSidebar: React.FC<AppSidebarProps> = ({
             className="fixed inset-0 bg-slate-900/50 backdrop-blur-[1px]"
             onClick={onCloseMobile}
           />
-          <aside className="relative w-72 max-w-[84vw] h-full bg-white border-r border-slate-200 shadow-2xl flex flex-col z-10">
+          <aside className="relative w-72 max-w-[84vw] h-full max-h-dvh overflow-hidden bg-white border-r border-slate-200 shadow-2xl flex flex-col z-10">
             {renderSidebarBody(true)}
           </aside>
         </div>

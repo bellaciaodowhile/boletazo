@@ -17,7 +17,9 @@ import {
 } from '../types/template';
 import { buildBoletaSampleMap } from './boletaMapper';
 import {
+  getElementVisualHeightMm,
   getPageDimensionsMm,
+  getTableBodyHeightMm,
   getTableCellWidthMm,
   getTableTotalWidthMm,
   interpolateSampleText,
@@ -223,24 +225,43 @@ function renderBoletaPageSequence(
   const dynTable = template.elements.find(
     (e) => e.type === 'table' && e.dynamicRowsKey === 'indicadores'
   ) as TableElement | undefined;
-  const dynTableThresholdMm = dynTable ? dynTable.yMm + dynTable.heightMm - 2 : Infinity;
-  const belowEls = dynTable
-    ? template.elements.filter((e) => e.id !== dynTable.id && e.yMm >= dynTableThresholdMm)
-    : [];
+  const dynTableBodyBottomMm = dynTable
+    ? dynTable.yMm + Math.max(dynTable.heightMm, getTableBodyHeightMm(dynTable))
+    : Infinity;
+  const dynTableThresholdMm = dynTable ? dynTableBodyBottomMm - 2 : Infinity;
+  const isBelowElement = (el: (typeof template.elements)[number]) =>
+    Boolean(dynTable) && el.id !== dynTable?.id && el.yMm >= dynTableThresholdMm;
+
+  const belowEls = template.elements.filter(isBelowElement);
   const minBelowYMm =
     belowEls.length > 0 ? Math.min(...belowEls.map((e) => e.yMm)) : Infinity;
+  const designTableVisualBottomMm = dynTable
+    ? dynTable.yMm + getElementVisualHeightMm(dynTable)
+    : Infinity;
+  const designGapMm =
+    dynTable && Number.isFinite(minBelowYMm)
+      ? Math.max(0, minBelowYMm - designTableVisualBottomMm)
+      : 0;
+  const belowBlockHeightMm =
+    belowEls.length > 0 && Number.isFinite(minBelowYMm)
+      ? Math.max(
+          4,
+          Math.max(...belowEls.map((e) => e.yMm + getElementVisualHeightMm(e))) -
+            minBelowYMm
+        )
+      : 20;
 
   let belowShiftMm = 0;
-  let movedToExtraPage = false;
 
-  for (const el of template.elements) {
-    const isBelowDynTable =
-      Boolean(dynTable) && el.id !== dynTable?.id && el.yMm >= dynTableThresholdMm;
+  const orderedElements = dynTable
+    ? [
+        ...template.elements.filter((el) => !isBelowElement(el)),
+        ...template.elements.filter((el) => isBelowElement(el)),
+      ]
+    : template.elements;
 
-    if (isBelowDynTable && movedToExtraPage) {
-      // Already paginated onto page 2 when table ended; keep below elements cleanly shifted
-    }
-
+  for (const el of orderedElements) {
+    const isBelowDynTable = isBelowElement(el);
     const effectiveY = el.yMm + (isBelowDynTable ? belowShiftMm : 0);
 
     if (el.type === 'text') {
@@ -457,7 +478,6 @@ function renderBoletaPageSequence(
         const row = rows[rIdx];
         if (isDynamic && rIdx > 0 && cursorY + row.rowHeightMm > pageBottomLimit) {
           pdf.addPage([baseShort, baseLong], pageOrientation);
-          movedToExtraPage = true;
           cursorY = Math.max(12, template.page.margins.top);
           cursorY = drawTableHeaderRow(rows[0], cursorY);
         }
@@ -576,7 +596,6 @@ function renderBoletaPageSequence(
 
         if (cursorY + footerH > pageBottomLimit) {
           pdf.addPage([baseShort, baseLong], pageOrientation);
-          movedToExtraPage = true;
           cursorY = Math.max(12, template.page.margins.top);
         }
 
@@ -630,13 +649,12 @@ function renderBoletaPageSequence(
       }
 
       if (isDynamic && Number.isFinite(minBelowYMm)) {
-        const neededSigTop = cursorY + 14;
-        if (neededSigTop + 20 > pageBottomLimit) {
+        const neededBelowTop = cursorY + designGapMm;
+        if (neededBelowTop + belowBlockHeightMm > pageBottomLimit) {
           pdf.addPage([baseShort, baseLong], pageOrientation);
-          movedToExtraPage = true;
-          belowShiftMm = Math.max(18, template.page.margins.top + 6) - minBelowYMm;
+          belowShiftMm = Math.max(12, template.page.margins.top) - minBelowYMm;
         } else {
-          belowShiftMm = Math.max(0, neededSigTop - minBelowYMm);
+          belowShiftMm = neededBelowTop - minBelowYMm;
         }
       }
     }

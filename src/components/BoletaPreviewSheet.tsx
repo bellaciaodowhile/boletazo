@@ -1,4 +1,5 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { AlertTriangle } from 'lucide-react';
 import {
   BoletaInforme,
   ConfiguracionPlantel,
@@ -14,14 +15,25 @@ import {
 import { buildBoletaSampleMap } from '../utils/boletaMapper';
 import { IndicadorVinetaIcon } from './IndicadorVinetaIcon';
 import {
+  getElementVisualHeightMm,
   getPageDimensionsMm,
+  getTableBodyHeightMm,
   getTableCellWidthMm,
   getTableTotalWidthMm,
   interpolateSampleText,
   mapFpdfFontToCss,
   mmToPx,
   ptToPx,
+  pxToMm,
+  roundMm,
 } from '../utils/paperSizes';
+
+export interface BoletaOverflowInfo {
+  isOverflowing: boolean;
+  excessMm: number;
+  contentBottomMm: number;
+  pageLimitMm: number;
+}
 
 interface BoletaPreviewSheetProps {
   template: TemplateDocument;
@@ -29,6 +41,7 @@ interface BoletaPreviewSheetProps {
   estudiante: Estudiante;
   boleta: BoletaInforme;
   zoom?: number;
+  onOverflowChange?: (info: BoletaOverflowInfo) => void;
 }
 
 export const BoletaPreviewSheet: React.FC<BoletaPreviewSheetProps> = ({
@@ -37,11 +50,14 @@ export const BoletaPreviewSheet: React.FC<BoletaPreviewSheetProps> = ({
   estudiante,
   boleta,
   zoom = 0.72,
+  onOverflowChange,
 }) => {
   const wrapperRef = useRef<HTMLDivElement | null>(null);
+  const sheetRef = useRef<HTMLDivElement | null>(null);
   const dynamicTableRef = useRef<HTMLDivElement | null>(null);
   const [containerWidth, setContainerWidth] = useState<number>(0);
   const [dynamicTableHeightPx, setDynamicTableHeightPx] = useState<number>(0);
+  const [measuredBottomPx, setMeasuredBottomPx] = useState<number>(0);
 
   useEffect(() => {
     const node = wrapperRef.current;
@@ -72,13 +88,18 @@ export const BoletaPreviewSheet: React.FC<BoletaPreviewSheetProps> = ({
     containerWidth > 40 ? Math.min(zoom, (containerWidth - 4) / baseWidthPx) : zoom;
   const paperWidthPx = mmToPx(widthMm, effectiveZoom);
   const paperHeightPx = mmToPx(heightMm, effectiveZoom);
+  const pageBottomLimitMm = heightMm - Math.max(10, template.page.margins.bottom);
+  const pageBottomLimitPx = mmToPx(pageBottomLimitMm, effectiveZoom);
   const sampleMap = buildBoletaSampleMap(plantel, estudiante, boleta);
 
   // Calculate dynamic Y shift for elements placed below an expanding dynamic table
   const dynTable = template.elements.find(
     (e) => e.type === 'table' && e.dynamicRowsKey === 'indicadores'
   ) as TableElement | undefined;
-  const dynTableThresholdMm = dynTable ? dynTable.yMm + dynTable.heightMm - 2 : Infinity;
+  const dynTableBodyBottomMm = dynTable
+    ? dynTable.yMm + Math.max(dynTable.heightMm, getTableBodyHeightMm(dynTable))
+    : Infinity;
+  const dynTableThresholdMm = dynTable ? dynTableBodyBottomMm - 2 : Infinity;
   const belowTableElements = dynTable
     ? template.elements.filter(
         (e) => e.id !== dynTable.id && e.yMm >= dynTableThresholdMm
@@ -89,28 +110,81 @@ export const BoletaPreviewSheet: React.FC<BoletaPreviewSheetProps> = ({
       ? Math.min(...belowTableElements.map((e) => e.yMm))
       : Infinity;
 
+  const designTableVisualBottomMm = dynTable
+    ? dynTable.yMm + getElementVisualHeightMm(dynTable)
+    : Infinity;
+  const designGapMm =
+    dynTable && Number.isFinite(minBelowYMm)
+      ? Math.max(0, minBelowYMm - designTableVisualBottomMm)
+      : 0;
+
   let belowShiftPx = 0;
   if (dynTable && dynamicTableHeightPx > 0 && Number.isFinite(minBelowYMm)) {
     const dynTopPx = mmToPx(dynTable.yMm, effectiveZoom);
-    const gapPx = mmToPx(14, effectiveZoom);
+    const gapPx = mmToPx(designGapMm, effectiveZoom);
     const anchorBelowPx = mmToPx(minBelowYMm, effectiveZoom);
-    belowShiftPx = Math.max(0, dynTopPx + dynamicTableHeightPx + gapPx - anchorBelowPx);
+    belowShiftPx = dynTopPx + dynamicTableHeightPx + gapPx - anchorBelowPx;
   }
 
-  let requiredSheetHeightPx = paperHeightPx;
-  if (dynTable && dynamicTableHeightPx > 0) {
-    const tableBottomPx = mmToPx(dynTable.yMm, effectiveZoom) + dynamicTableHeightPx;
-    let maxBottomPx = tableBottomPx + mmToPx(14, effectiveZoom);
-    for (const el of belowTableElements) {
-      const bottom =
-        mmToPx(el.yMm, effectiveZoom) + belowShiftPx + mmToPx(el.heightMm, effectiveZoom);
-      if (bottom > maxBottomPx) maxBottomPx = bottom;
-    }
-    requiredSheetHeightPx = Math.max(
-      paperHeightPx,
-      maxBottomPx + mmToPx(12, effectiveZoom)
-    );
+  let estimatedMaxBottomPx = 0;
+  for (const el of template.elements) {
+    const isDyn = Boolean(dynTable) && el.id === dynTable?.id;
+    const isBelowDyn =
+      Boolean(dynTable) && el.id !== dynTable?.id && el.yMm >= dynTableThresholdMm;
+    const elTopPx = mmToPx(el.yMm, effectiveZoom) + (isBelowDyn ? belowShiftPx : 0);
+    const elHeightPx =
+      isDyn && dynamicTableHeightPx > 0
+        ? dynamicTableHeightPx
+        : mmToPx(getElementVisualHeightMm(el), effectiveZoom);
+    const bottom = elTopPx + elHeightPx;
+    if (bottom > estimatedMaxBottomPx) estimatedMaxBottomPx = bottom;
   }
+
+  useLayoutEffect(() => {
+    const sheetNode = sheetRef.current;
+    if (!sheetNode) return;
+    let maxBottom = 0;
+    const children = sheetNode.querySelectorAll<HTMLElement>('[data-boleta-el="true"]');
+    children.forEach((child) => {
+      const bottom = child.offsetTop + child.offsetHeight;
+      if (bottom > maxBottom) maxBottom = bottom;
+    });
+    setMeasuredBottomPx(maxBottom);
+  }, [
+    boleta.indicadores,
+    boleta.recomendaciones,
+    boleta.proyectoAprendizaje,
+    boleta.docenteNombre,
+    boleta.fechaEntrega,
+    estudiante.nombres,
+    estudiante.apellidos,
+    template,
+    effectiveZoom,
+    dynamicTableHeightPx,
+    belowShiftPx,
+  ]);
+
+  const effectiveBottomPx = Math.max(estimatedMaxBottomPx, measuredBottomPx);
+  const contentBottomMm = roundMm(pxToMm(effectiveBottomPx, effectiveZoom));
+  const exceedsMarginLimit = effectiveBottomPx > pageBottomLimitPx + 1.5;
+  const exceedsPaperBottom = effectiveBottomPx > paperHeightPx + 1.5;
+  const isOverflowing = exceedsMarginLimit || exceedsPaperBottom;
+  const excessMm = isOverflowing
+    ? roundMm(Math.max(0.1, contentBottomMm - pageBottomLimitMm))
+    : 0;
+
+  useEffect(() => {
+    onOverflowChange?.({
+      isOverflowing,
+      excessMm,
+      contentBottomMm,
+      pageLimitMm: roundMm(pageBottomLimitMm),
+    });
+  }, [isOverflowing, excessMm, contentBottomMm, pageBottomLimitMm, onOverflowChange]);
+
+  const requiredSheetHeightPx = isOverflowing
+    ? Math.max(paperHeightPx, effectiveBottomPx + mmToPx(10, effectiveZoom))
+    : paperHeightPx;
 
   const textAlignCss = (align: 'L' | 'C' | 'R' | 'J') => {
     switch (align) {
@@ -127,9 +201,31 @@ export const BoletaPreviewSheet: React.FC<BoletaPreviewSheetProps> = ({
   };
 
   return (
-    <div ref={wrapperRef} className="w-full flex justify-center">
+    <div ref={wrapperRef} className="w-full flex flex-col items-center gap-2">
+      {isOverflowing && (
+        <div
+          role="alert"
+          className="w-full flex items-start gap-2.5 px-3 py-2 rounded-md border border-red-300 bg-red-50 text-red-900 text-xs"
+          style={{ maxWidth: paperWidthPx }}
+        >
+          <AlertTriangle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
+          <div className="min-w-0">
+            <p className="font-semibold text-red-800">
+              Sobrepasa 1 página (+{excessMm.toFixed(1)} mm sobre el límite de Página 1)
+            </p>
+            <p className="text-[11px] text-red-700 mt-0.5">
+              La boleta siempre debe caber en 1 sola página. Reduce la cantidad o largo de los
+              indicadores, recomendaciones o ajusta los espacios de la plantilla.
+            </p>
+          </div>
+        </div>
+      )}
+
       <div
-        className="bg-white relative shadow-[0_6px_24px_rgba(15,23,42,0.12)] border border-slate-300 shrink-0"
+        ref={sheetRef}
+        className={`bg-white relative shadow-[0_6px_24px_rgba(15,23,42,0.12)] border shrink-0 overflow-hidden ${
+          isOverflowing ? 'border-red-500 ring-1 ring-red-400' : 'border-slate-300'
+        }`}
         style={{ width: paperWidthPx, height: requiredSheetHeightPx }}
       >
         {template.elements.map((el) => {
@@ -150,6 +246,7 @@ export const BoletaPreviewSheet: React.FC<BoletaPreviewSheetProps> = ({
             return (
               <div
                 key={el.id}
+                data-boleta-el="true"
                 className="absolute overflow-hidden whitespace-pre-wrap break-words"
                 style={{
                   left,
@@ -185,6 +282,7 @@ export const BoletaPreviewSheet: React.FC<BoletaPreviewSheetProps> = ({
             return (
               <div
                 key={el.id}
+                data-boleta-el="true"
                 className="absolute"
                 style={{
                   left,
@@ -213,6 +311,7 @@ export const BoletaPreviewSheet: React.FC<BoletaPreviewSheetProps> = ({
             return (
               <div
                 key={el.id}
+                data-boleta-el="true"
                 className="absolute"
                 style={{
                   left,
@@ -229,6 +328,7 @@ export const BoletaPreviewSheet: React.FC<BoletaPreviewSheetProps> = ({
             return (
               <div
                 key={el.id}
+                data-boleta-el="true"
                 className="absolute"
                 style={{
                   left,
@@ -330,6 +430,7 @@ export const BoletaPreviewSheet: React.FC<BoletaPreviewSheetProps> = ({
             return (
               <div
                 key={el.id}
+                data-boleta-el="true"
                 ref={isDynamic ? dynamicTableRef : undefined}
                 className="absolute flex flex-col"
                 style={{
@@ -480,6 +581,33 @@ export const BoletaPreviewSheet: React.FC<BoletaPreviewSheetProps> = ({
 
           return null;
         })}
+
+        {/* Indicador visual en rojo cuando el contenido sobrepasa el límite de 1 página */}
+        {isOverflowing && (
+          <>
+            <div
+              className="absolute left-0 right-0 pointer-events-none bg-red-500/12 border-t-2 border-dashed border-red-600 z-30"
+              style={{
+                top: pageBottomLimitPx,
+                bottom: 0,
+              }}
+            >
+              <span className="inline-block bg-red-600 text-white text-[10px] font-bold px-2 py-0.5 rounded-br shadow-xs">
+                LÍMITE PÁGINA 1 — Sobrepasa (+{excessMm.toFixed(1)} mm)
+              </span>
+            </div>
+            {exceedsPaperBottom && requiredSheetHeightPx > paperHeightPx + 1 && (
+              <div
+                className="absolute left-0 right-0 pointer-events-none border-t border-red-700 z-30"
+                style={{ top: paperHeightPx }}
+              >
+                <span className="inline-block float-right bg-red-700 text-white text-[9px] font-semibold px-1.5 py-0.5 rounded-bl">
+                  Fin físico hoja ({heightMm.toFixed(0)} mm)
+                </span>
+              </div>
+            )}
+          </>
+        )}
       </div>
     </div>
   );

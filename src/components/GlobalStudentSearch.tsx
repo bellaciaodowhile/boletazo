@@ -205,7 +205,7 @@ export const GlobalStudentSearch: React.FC<GlobalStudentSearchProps> = ({
 
       {/* Panel flotante de resultados en tiempo real */}
       {isOpen && (
-        <div className="absolute left-0 right-0 mt-1.5 bg-white border border-slate-200 rounded-xl shadow-2xl z-50 overflow-hidden min-w-[290px] sm:min-w-[460px] lg:min-w-[560px]">
+        <div className="absolute left-0 right-0 mt-1.5 bg-white border border-slate-200 rounded-xl shadow-2xl z-50 overflow-hidden min-w-0 sm:min-w-[460px] lg:min-w-[560px]">
           {/* Barra superior de filtros rápidos en vivo */}
           <div className="px-3 py-2 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-1.5">

@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Check, Image as ImageIcon } from 'lucide-react';
+import { AlertTriangle, Check, Image as ImageIcon } from 'lucide-react';
 import {
   CanvasElement,
   PageConfig,
@@ -190,7 +190,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
 
       if (current.mode === 'move') {
         let nextX = Math.max(0, Math.min(widthMm - 4, snapGrid(current.origX + dxMm)));
-        let nextY = Math.max(0, Math.min(heightMm - 2, snapGrid(current.origY + dyMm)));
+        let nextY = Math.max(0, Math.min(heightMm + 30, snapGrid(current.origY + dyMm)));
         const gx: number[] = [];
         const gy: number[] = [];
 
@@ -210,7 +210,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
             yTargets
           );
           if (sy) {
-            nextY = Math.max(0, Math.min(heightMm - 2, roundMm(rawY + sy.delta)));
+            nextY = Math.max(0, Math.min(heightMm + 30, roundMm(rawY + sy.delta)));
             gy.push(sy.guide);
           }
         }
@@ -660,6 +660,19 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
 
   const selectedElement = elements.find((el) => el.id === selectedId) ?? null;
   const presetInfo = PAPER_PRESETS[page.preset] ?? PAPER_PRESETS.a4;
+  const pageBottomLimitMm = heightMm - Math.max(10, page.margins.bottom);
+  const pageBottomLimitPx = mmToPx(pageBottomLimitMm, zoom);
+  const maxElementBottomMm = elements.reduce(
+    (maxB, el) => Math.max(maxB, el.yMm + getElementVisualHeightMm(el)),
+    0
+  );
+  const isTemplateOverflowing = maxElementBottomMm > pageBottomLimitMm + 0.5;
+  const templateExcessMm = isTemplateOverflowing
+    ? roundMm(Math.max(0.1, maxElementBottomMm - pageBottomLimitMm))
+    : 0;
+  const sheetRenderHeightPx = isTemplateOverflowing
+    ? Math.max(paperHeightPx, mmToPx(maxElementBottomMm + 10, zoom))
+    : paperHeightPx;
 
   return (
     <main
@@ -671,6 +684,23 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
         setEditingCell(null);
       }}
     >
+      {isTemplateOverflowing && (
+        <div
+          role="alert"
+          className="mb-3 ml-6 flex items-center gap-2 px-3 py-2 rounded-md border border-red-300 bg-red-50 text-red-900 text-xs shadow-xs"
+          style={{ width: paperWidthPx }}
+        >
+          <AlertTriangle className="w-4 h-4 text-red-600 shrink-0" />
+          <span>
+            <strong className="font-semibold text-red-800">
+              ¡Sobrepasa 1 página (+{templateExcessMm.toFixed(1)} mm)!
+            </strong>{' '}
+            Uno o más elementos exceden el límite de la Página 1 ({pageBottomLimitMm.toFixed(1)} mm).
+            Súbelos o reduce el alto para mantener la boleta en una sola hoja.
+          </span>
+        </div>
+      )}
+
       {/* Contenedor con reglas milimétricas */}
       <div className="relative flex flex-col items-start">
         {/* Regla superior (mm) */}
@@ -700,7 +730,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
           {/* Regla izquierda (mm) */}
           <div
             className="w-6 bg-white/90 border border-r-0 border-slate-300 relative overflow-hidden shrink-0"
-            style={{ height: paperHeightPx }}
+            style={{ height: sheetRenderHeightPx }}
           >
             {yTicks.map((mm) => (
               <div
@@ -722,10 +752,12 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
 
           {/* Hoja física Carta / Oficio */}
           <div
-            className="bg-white relative shadow-[0_8px_30px_rgba(15,23,42,0.12)] border border-slate-300 shrink-0"
+            className={`bg-white relative shadow-[0_8px_30px_rgba(15,23,42,0.12)] border shrink-0 ${
+              isTemplateOverflowing ? 'border-red-500 ring-1 ring-red-400' : 'border-slate-300'
+            }`}
             style={{
               width: paperWidthPx,
-              height: paperHeightPx,
+              height: sheetRenderHeightPx,
             }}
             onPointerDown={(e) => {
               e.stopPropagation();
@@ -1264,6 +1296,39 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                 style={{ top: mmToPx(gy, zoom) }}
               />
             ))}
+
+            {/* Línea roja de límite de Página 1 y sombreado rojo si sobrepasa */}
+            <div
+              className={`absolute left-0 right-0 pointer-events-none z-30 ${
+                isTemplateOverflowing
+                  ? 'bg-red-500/12 border-t-2 border-dashed border-red-600'
+                  : 'border-t border-dashed border-red-300/80'
+              }`}
+              style={{
+                top: pageBottomLimitPx,
+                bottom: 0,
+              }}
+            >
+              {isTemplateOverflowing ? (
+                <span className="inline-block bg-red-600 text-white text-[10px] font-bold px-2 py-0.5 rounded-br shadow-xs">
+                  LÍMITE PÁGINA 1 — Sobrepasa (+{templateExcessMm.toFixed(1)} mm)
+                </span>
+              ) : (
+                <span className="inline-block bg-red-50/90 text-red-500 text-[9px] font-medium px-1.5 py-0.5 border-r border-b border-red-200 rounded-br">
+                  Límite Página 1 ({pageBottomLimitMm.toFixed(0)} mm)
+                </span>
+              )}
+            </div>
+            {sheetRenderHeightPx > paperHeightPx + 1 && (
+              <div
+                className="absolute left-0 right-0 pointer-events-none border-t border-red-700 z-30"
+                style={{ top: paperHeightPx }}
+              >
+                <span className="inline-block float-right bg-red-700 text-white text-[9px] font-semibold px-1.5 py-0.5 rounded-bl">
+                  Fin hoja física ({heightMm.toFixed(0)} mm)
+                </span>
+              </div>
+            )}
 
             {/* Mensaje guía si el lienzo está vacío */}
             {elements.length === 0 && (

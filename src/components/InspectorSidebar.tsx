@@ -914,10 +914,17 @@ const ElementAlignmentControls: React.FC<{
                 </button>
                 <button
                   type="button"
-                  onClick={() => onUpdate({ yMm: roundMm(targetBottom + 2) })}
-                  className="col-span-2 px-2 py-1 text-[11px] font-medium text-slate-700 bg-slate-50 hover:bg-slate-100 border border-slate-200 rounded cursor-pointer"
+                  onClick={() => onUpdate({ yMm: roundMm(targetBottom) })}
+                  className="px-2 py-1 text-[11px] font-semibold text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded cursor-pointer"
                 >
-                  Colocar justo debajo (+2 mm)
+                  Pegado debajo (0 mm)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onUpdate({ yMm: roundMm(targetBottom + 2) })}
+                  className="px-2 py-1 text-[11px] font-medium text-slate-700 bg-slate-50 hover:bg-slate-100 border border-slate-200 rounded cursor-pointer"
+                >
+                  Debajo (+2 mm)
                 </button>
               </div>
             );

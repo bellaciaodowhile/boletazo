@@ -1,5 +1,6 @@
 import { createClient, SupabaseClient } from '@supabase/supabase-js';
 import {
+  AuditoriaActualizaciones,
   BoletaInforme,
   ConfiguracionPlantel,
   CriterioInstrumento,
@@ -15,10 +16,12 @@ import {
   ProfesorExtraacademica,
   SchoolDatabaseState,
   SupabaseConnectionConfig,
+  Supervisor,
   TipoInstrumentoEvaluacion,
   compareEstudiantesByGradoAndName,
   compareMaestrasByGrado,
   compareProfesoresExtraacademica,
+  compareSupervisores,
   isMateriaExtraacademica,
 } from '../types/school';
 import { TemplateDocument } from '../types/template';
@@ -34,6 +37,8 @@ export const INDICADORES_ORDEN_DOC_ID = 'sys_indicadores_orden';
 export const EXTRA_PROFESORES_DOC_ID = 'sys_extraacademica_profesores';
 export const EXTRA_INDICADORES_DOC_ID = 'sys_extraacademica_indicadores';
 export const EXTRA_EVALUACIONES_DOC_ID = 'sys_extraacademica_evaluaciones';
+export const SUPERVISORES_DOC_ID = 'sys_supervisores';
+export const AUDITORIA_DOC_ID = 'sys_auditoria_actualizaciones';
 const LOCAL_SCHOOL_STATE_KEY = 'pliego_fpdf_school_state_v1';
 const LOCAL_SUPABASE_CONFIG_KEY = 'pliego_fpdf_supabase_config_v1';
 
@@ -198,6 +203,8 @@ export async function fetchSchoolStateFromSupabase(
     extraIndRes,
     extraEvalRes,
     ordenRes,
+    supervisoresRes,
+    auditoriaRes,
   ] = await Promise.all([
     client.from('configuracion_plantel').select('*').eq('id', 'plantel_principal').maybeSingle(),
     fetchAllRows((from, to) =>
@@ -257,6 +264,16 @@ export async function fetchSchoolStateFromSupabase(
       .select('documento')
       .eq('id', INDICADORES_ORDEN_DOC_ID)
       .maybeSingle(),
+    client
+      .from('plantillas_fpdf')
+      .select('documento')
+      .eq('id', SUPERVISORES_DOC_ID)
+      .maybeSingle(),
+    client
+      .from('plantillas_fpdf')
+      .select('documento')
+      .eq('id', AUDITORIA_DOC_ID)
+      .maybeSingle(),
   ]);
 
   const firstError =
@@ -279,7 +296,8 @@ export async function fetchSchoolStateFromSupabase(
     !extraProfRes.data &&
     !extraIndRes.data &&
     !extraEvalRes.data &&
-    !ordenRes.data
+    !ordenRes.data &&
+    !supervisoresRes.data
   ) {
     return {
       ok: false,
@@ -480,6 +498,34 @@ export async function fetchSchoolStateFromSupabase(
     }
   }
 
+  let parsedSupervisores: Supervisor[] | undefined;
+  if (!supervisoresRes.error && supervisoresRes.data?.documento) {
+    const rawSupList = parseJsonField<unknown>(supervisoresRes.data.documento, []);
+    if (Array.isArray(rawSupList)) {
+      parsedSupervisores = rawSupList
+        .map((row) => {
+          const obj = (row ?? {}) as Record<string, unknown>;
+          return {
+            id: String(obj.id ?? ''),
+            nombre: String(obj.nombre ?? ''),
+            usuario: normalizeTeacherUsername(String(obj.usuario ?? '')),
+            activa: obj.activa === undefined ? true : Boolean(obj.activa),
+            createdAt: String(obj.createdAt ?? new Date().toISOString()),
+          };
+        })
+        .filter((s) => Boolean(s.id))
+        .sort(compareSupervisores);
+    }
+  }
+
+  let parsedAuditoria: AuditoriaActualizaciones | undefined;
+  if (!auditoriaRes.error && auditoriaRes.data?.documento) {
+    const rawAudit = parseJsonField<unknown>(auditoriaRes.data.documento, null);
+    if (rawAudit && typeof rawAudit === 'object' && !Array.isArray(rawAudit)) {
+      parsedAuditoria = rawAudit as AuditoriaActualizaciones;
+    }
+  }
+
   const instrumentosEvaluacion: InstrumentoEvaluacion[] | undefined =
     !instRes.error
       ? (instRes.data ?? []).map(mapRowToInstrumento)
@@ -493,6 +539,7 @@ export async function fetchSchoolStateFromSupabase(
       configuracionPlantel,
       maestras,
       profesoresExtraacademica: parsedExtraProfesores,
+      supervisores: parsedSupervisores,
       estudiantes,
       boletas,
       plantillaActiva,
@@ -502,6 +549,7 @@ export async function fetchSchoolStateFromSupabase(
       extraacademicaIndicadoresBanco: parsedExtraIndicadores,
       extraacademicaEvaluaciones: parsedExtraEvaluaciones,
       instrumentosEvaluacion,
+      auditoriaActualizaciones: parsedAuditoria,
     },
   };
 }
@@ -584,6 +632,48 @@ export async function fetchProfesoresExtraacademicaFromSupabase(
     .filter((p) => Boolean(p.id))
     .sort(compareProfesoresExtraacademica);
   return { ok: true, profesores };
+}
+
+export async function fetchSupervisoresFromSupabase(
+  config: SupabaseConnectionConfig
+): Promise<{
+  ok: boolean;
+  supervisores?: Supervisor[];
+  error?: string;
+}> {
+  const client = createSupabaseClientInstance(config);
+  if (!client) {
+    return { ok: false, error: 'Credenciales de Supabase no configuradas.' };
+  }
+  const res = await client
+    .from('plantillas_fpdf')
+    .select('documento')
+    .eq('id', SUPERVISORES_DOC_ID)
+    .maybeSingle();
+  if (res.error) {
+    return { ok: false, error: res.error.message };
+  }
+  if (!res.data?.documento) {
+    return { ok: true, supervisores: [] };
+  }
+  const rawList = parseJsonField<unknown>(res.data.documento, []);
+  if (!Array.isArray(rawList)) {
+    return { ok: true, supervisores: [] };
+  }
+  const supervisores: Supervisor[] = rawList
+    .map((row) => {
+      const obj = (row ?? {}) as Record<string, unknown>;
+      return {
+        id: String(obj.id ?? ''),
+        nombre: String(obj.nombre ?? ''),
+        usuario: normalizeTeacherUsername(String(obj.usuario ?? '')),
+        activa: obj.activa === undefined ? true : Boolean(obj.activa),
+        createdAt: String(obj.createdAt ?? new Date().toISOString()),
+      };
+    })
+    .filter((s) => Boolean(s.id))
+    .sort(compareSupervisores);
+  return { ok: true, supervisores };
 }
 
 function isMissingColumnError(msg?: string): boolean {
@@ -1070,6 +1160,16 @@ export async function syncAllStateToSupabase(
     }
   }
 
+  if (state.supervisores) {
+    const rSup = await pushSupervisoresToSupabase(config, state.supervisores);
+    if (!rSup.ok) {
+      return {
+        ok: false,
+        message: `Error en supervisores: ${rSup.error}`,
+      };
+    }
+  }
+
   if (state.extraacademicaIndicadoresBanco) {
     const rExtraInd = await pushExtraacademicaIndicadoresToSupabase(
       config,
@@ -1106,6 +1206,19 @@ export async function syncAllStateToSupabase(
       return {
         ok: false,
         message: `Error en orden de indicadores: ${rOrden.error}`,
+      };
+    }
+  }
+
+  if (state.auditoriaActualizaciones) {
+    const rAudit = await pushAuditoriaActualizacionesToSupabase(
+      config,
+      state.auditoriaActualizaciones
+    );
+    if (!rAudit.ok) {
+      return {
+        ok: false,
+        message: `Error en registro de auditoría: ${rAudit.error}`,
       };
     }
   }
@@ -1530,6 +1643,25 @@ export async function pushProfesoresExtraacademicaToSupabase(
   return { ok: true };
 }
 
+export async function pushSupervisoresToSupabase(
+  config: SupabaseConnectionConfig,
+  supervisores: Supervisor[]
+): Promise<{ ok: boolean; error?: string }> {
+  const client = createSupabaseClientInstance(config);
+  if (!client) return { ok: true };
+  const res = await client.from('plantillas_fpdf').upsert({
+    id: SUPERVISORES_DOC_ID,
+    nombre: '__supervisores__',
+    documento: supervisores,
+    es_activa: false,
+    updated_at: new Date().toISOString(),
+  });
+  if (res.error) {
+    return { ok: false, error: res.error.message };
+  }
+  return { ok: true };
+}
+
 export async function pushExtraacademicaIndicadoresToSupabase(
   config: SupabaseConnectionConfig,
   banco: ExtraacademicaIndicadoresBanco
@@ -1568,6 +1700,25 @@ export async function pushExtraacademicaEvaluacionesToSupabase(
   return { ok: true };
 }
 
+export async function pushAuditoriaActualizacionesToSupabase(
+  config: SupabaseConnectionConfig,
+  auditoria: AuditoriaActualizaciones
+): Promise<{ ok: boolean; error?: string }> {
+  const client = createSupabaseClientInstance(config);
+  if (!client) return { ok: true };
+  const res = await client.from('plantillas_fpdf').upsert({
+    id: AUDITORIA_DOC_ID,
+    nombre: '__auditoria_actualizaciones__',
+    documento: auditoria,
+    es_activa: false,
+    updated_at: new Date().toISOString(),
+  });
+  if (res.error) {
+    return { ok: false, error: res.error.message };
+  }
+  return { ok: true };
+}
+
 export async function clearDatabaseInSupabase(
   config: SupabaseConnectionConfig,
   options: { includeMaestras: boolean }
@@ -1593,12 +1744,14 @@ export async function clearDatabaseInSupabase(
       return { ok: false, error: `Error vaciando maestras: ${rMae.error.message}` };
     }
     await client.from('plantillas_fpdf').delete().eq('id', EXTRA_PROFESORES_DOC_ID);
+    await client.from('plantillas_fpdf').delete().eq('id', SUPERVISORES_DOC_ID);
   }
 
   await client.from('plantillas_fpdf').delete().eq('id', INDICADORES_BANCO_DOC_ID);
   await client.from('plantillas_fpdf').delete().eq('id', INDICADORES_ORDEN_DOC_ID);
   await client.from('plantillas_fpdf').delete().eq('id', EXTRA_INDICADORES_DOC_ID);
   await client.from('plantillas_fpdf').delete().eq('id', EXTRA_EVALUACIONES_DOC_ID);
+  await client.from('plantillas_fpdf').delete().eq('id', AUDITORIA_DOC_ID);
 
   const rInst = await client.from('instrumentos_evaluacion').delete().neq('id', '');
   if (rInst.error && !isMissingTableError(rInst.error.message)) {

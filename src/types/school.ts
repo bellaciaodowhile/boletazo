@@ -162,6 +162,7 @@ export interface IndicadorBase {
    * string[] = aplica únicamente a los estudiantes con esos IDs.
    */
   estudianteIds?: string[];
+  actualizadoPor?: RegistroActualizacion;
 }
 
 export function normalizeEstudianteIds(
@@ -279,6 +280,21 @@ export function compareProfesoresExtraacademica(
   return a.nombre.localeCompare(b.nombre, 'es', { sensitivity: 'base' });
 }
 
+export interface Supervisor {
+  id: string;
+  nombre: string;
+  usuario: string;
+  activa: boolean;
+  createdAt: string;
+}
+
+export function compareSupervisores(
+  a: { nombre: string },
+  b: { nombre: string }
+): number {
+  return a.nombre.localeCompare(b.nombre, 'es', { sensitivity: 'base' });
+}
+
 export type ExtraacademicaIndicadoresBanco = Partial<
   Record<MateriaExtraacademica, Partial<Record<GradoEscolar, IndicadorBase[]>>>
 >;
@@ -288,7 +304,28 @@ export type ExtraacademicaEvaluacionesMap = Record<
   Record<string, IndicadorNivel | ''>
 >;
 
-export type UserRole = 'admin' | 'teacher' | 'extraacademica';
+export type UserRole = 'admin' | 'teacher' | 'extraacademica' | 'supervisor';
+
+export interface RegistroActualizacion {
+  nombre: string;
+  usuario: string;
+  role: UserRole;
+  updatedAt: string;
+  detalle?: string;
+}
+
+export interface AuditoriaActualizaciones {
+  plantel?: RegistroActualizacion;
+  estudiantes?: Record<string, RegistroActualizacion>;
+  boletas?: Record<string, RegistroActualizacion>;
+  indicadoresBanco?: Record<string, RegistroActualizacion>;
+  indicadoresEvaluados?: Record<string, RegistroActualizacion>;
+  ordenPorGrado?: Partial<Record<GradoEscolar, RegistroActualizacion>>;
+  ordenPorEstudiante?: Record<string, RegistroActualizacion>;
+  maestras?: Record<string, RegistroActualizacion>;
+  profesoresExtra?: Record<string, RegistroActualizacion>;
+  supervisores?: Record<string, RegistroActualizacion>;
+}
 
 export type WorkspaceSection =
   | 'boletas'
@@ -303,16 +340,21 @@ export interface UserSession {
   role: UserRole;
   displayName: string;
   usuario: string;
-  grado: GradoEscolar | null; // null para Administrador y Extraacadémica; grado principal para Maestra
+  grado: GradoEscolar | null; // null para Administrador, Supervisor y Extraacadémica; grado principal para Maestra
   grados?: GradoEscolar[]; // Para maestra compartida (ej. los 3 niveles de Educación Inicial)
   maestraId?: string;
   materiaExtraacademica?: MateriaExtraacademica;
   extraTeacherId?: string;
+  supervisorId?: string;
 }
 
 export function getSessionGrados(session: UserSession | null): GradoEscolar[] {
   if (!session) return [];
-  if (session.role === 'admin' || session.role === 'extraacademica') {
+  if (
+    session.role === 'admin' ||
+    session.role === 'extraacademica' ||
+    session.role === 'supervisor'
+  ) {
     return [...GRADOS_ESCOLARES];
   }
   if (session.grados && session.grados.length > 0) {
@@ -329,7 +371,13 @@ export function hasSessionGradeAccess(
   grado: GradoEscolar
 ): boolean {
   if (!session) return false;
-  if (session.role === 'admin' || session.role === 'extraacademica') return true;
+  if (
+    session.role === 'admin' ||
+    session.role === 'extraacademica' ||
+    session.role === 'supervisor'
+  ) {
+    return true;
+  }
   return getSessionGrados(session).includes(grado);
 }
 
@@ -337,6 +385,7 @@ export interface SchoolDatabaseState {
   configuracionPlantel: ConfiguracionPlantel;
   maestras: Maestra[];
   profesoresExtraacademica?: ProfesorExtraacademica[];
+  supervisores?: Supervisor[];
   estudiantes: Estudiante[];
   boletas: BoletaInforme[];
   indicadoresBanco?: Partial<Record<GradoEscolar, IndicadorBase[]>>;
@@ -345,6 +394,7 @@ export interface SchoolDatabaseState {
   extraacademicaIndicadoresBanco?: ExtraacademicaIndicadoresBanco;
   extraacademicaEvaluaciones?: ExtraacademicaEvaluacionesMap;
   instrumentosEvaluacion?: InstrumentoEvaluacion[];
+  auditoriaActualizaciones?: AuditoriaActualizaciones;
   plantillaActiva: TemplateDocument;
 }
 
