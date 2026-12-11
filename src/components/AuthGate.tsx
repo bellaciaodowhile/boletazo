@@ -72,12 +72,12 @@ export const AuthGate: React.FC<AuthGateProps> = ({ onVerifyAndLogin }) => {
       if (!result.ok) {
         setErrorMsg(
           result.error ??
-            'Usuario no reconocido. Verifica tu usuario e intenta nuevamente.'
+            'Credencial errónea. Verifica e intenta nuevamente.'
         );
       }
     } catch {
       setErrorMsg(
-        'No se pudo verificar tu usuario en este momento. Intenta nuevamente.'
+        'No se pudo verificar la credencial en este momento. Intenta nuevamente.'
       );
     } finally {
       setIsVerifying(false);

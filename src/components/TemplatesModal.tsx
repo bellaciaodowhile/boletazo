@@ -101,7 +101,7 @@ export const TemplatesModal: React.FC<TemplatesModalProps> = ({
               onClick={() => {
                 onSaveCurrentAsCopy();
               }}
-              className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white hover:bg-slate-50 border border-slate-200 rounded-md cursor-pointer whitespace-nowrap"
+              className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-green-700 hover:bg-green-800 rounded-md cursor-pointer whitespace-nowrap"
             >
               <FolderOpen className="w-3.5 h-3.5" />
               <span>Guardar copia actual</span>

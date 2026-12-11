@@ -6,6 +6,7 @@ import {
   Check,
   CheckCircle2,
   GripVertical,
+  Layers,
   ListChecks,
   Plus,
   Search,
@@ -65,6 +66,25 @@ interface ExtraacademicaWorkspaceViewProps {
     ok: boolean;
     duplicates?: Array<{ grado: GradoEscolar; existing: IndicadorBase }>;
   };
+  onUpdateExtraIndicatorAcrossGrades?: (params: {
+    materia: MateriaExtraacademica;
+    sourceGrado: GradoEscolar;
+    sourceItemId: string;
+    originalDescripcion: string;
+    targetGrados: GradoEscolar[];
+    nextArea: string;
+    nextDescripcion: string;
+    nextVineta: IndicadorVineta;
+    sourceGradeEstudianteIds?: string[] | undefined;
+    hasSourceScopeOverride?: boolean;
+    createIfMissing?: boolean;
+  }) => Promise<{
+    ok: boolean;
+    error?: string;
+    updatedCount?: number;
+    createdCount?: number;
+    skippedGrades?: GradoEscolar[];
+  }>;
   onUpdateExtraEvaluacion: (
     studentId: string,
     indicadorId: string,
@@ -190,6 +210,7 @@ export const ExtraacademicaWorkspaceView: React.FC<
   onSelectStudentIdInUrl,
   onSaveExtraIndicatorsBank,
   onAddExtraIndicatorToGrades,
+  onUpdateExtraIndicatorAcrossGrades,
   onUpdateExtraEvaluacion,
   supabaseSyncError,
   onDismissSupabaseSyncError,
@@ -331,6 +352,19 @@ export const ExtraacademicaWorkspaceView: React.FC<
       }
     >
   >({});
+  const [editIndGradeScopeMap, setEditIndGradeScopeMap] = useState<
+    Record<
+      string,
+      {
+        mode: 'single' | 'multi';
+        targetGrades: GradoEscolar[];
+        createIfMissing: boolean;
+      }
+    >
+  >({});
+  const [expandedGradesIndId, setExpandedGradesIndId] = useState<string | null>(
+    null
+  );
   const [savingIndId, setSavingIndId] = useState<string | null>(null);
   const [indSaveFeedback, setIndSaveFeedback] = useState<
     Record<string, { type: 'ok' | 'error'; text: string }>
@@ -359,7 +393,10 @@ export const ExtraacademicaWorkspaceView: React.FC<
     setAddIndStudentSearch('');
     setBankScopeFilter('all');
     setExpandedAssignIndId(null);
+    setExpandedGradesIndId(null);
     setAssignIndStudentSearch('');
+    setEditingIndDrafts({});
+    setEditIndGradeScopeMap({});
     if (addIndTargetMode === 'single') {
       setAddIndTargetGrades([activeGrado]);
     }
@@ -503,6 +540,69 @@ export const ExtraacademicaWorkspaceView: React.FC<
     });
   };
 
+  const getMatchingGradesForIndicator = (item: IndicadorBase): GradoEscolar[] => {
+    const normDesc = normalizeCompareText(item.descripcion);
+    return GRADOS_ESCOLARES.filter((g) => {
+      const list = materiaBank[g] ?? [];
+      if (g === activeGrado) {
+        return list.some((entry) => entry.id === item.id);
+      }
+      return list.some((entry) => normalizeCompareText(entry.descripcion) === normDesc);
+    });
+  };
+
+  const setEditScopeForIndicator = (
+    item: IndicadorBase,
+    updater: (prev: {
+      mode: 'single' | 'multi';
+      targetGrades: GradoEscolar[];
+      createIfMissing: boolean;
+    }) => {
+      mode: 'single' | 'multi';
+      targetGrades: GradoEscolar[];
+      createIfMissing: boolean;
+    }
+  ) => {
+    setIndSaveFeedback((prev) => {
+      if (!prev[item.id]) return prev;
+      const next = { ...prev };
+      delete next[item.id];
+      return next;
+    });
+    setEditIndGradeScopeMap((prev) => {
+      const existing = prev[item.id] ?? {
+        mode: 'single' as const,
+        targetGrades: [activeGrado],
+        createIfMissing: true,
+      };
+      return {
+        ...prev,
+        [item.id]: updater(existing),
+      };
+    });
+  };
+
+  const handleDiscardIndicatorEdit = (indId: string) => {
+    setEditingIndDrafts((prev) => {
+      const next = { ...prev };
+      delete next[indId];
+      return next;
+    });
+    setEditIndGradeScopeMap((prev) => {
+      if (!prev[indId]) return prev;
+      const next = { ...prev };
+      delete next[indId];
+      return next;
+    });
+    setExpandedGradesIndId((prev) => (prev === indId ? null : prev));
+    setIndSaveFeedback((prev) => {
+      if (!prev[indId]) return prev;
+      const next = { ...prev };
+      delete next[indId];
+      return next;
+    });
+  };
+
   const handleCommitIndicatorEdit = async (
     item: IndicadorBase,
     overridePatch?: Partial<{
@@ -530,6 +630,10 @@ export const ExtraacademicaWorkspaceView: React.FC<
         ? draft.estudianteIds
         : item.estudianteIds;
     const nextEstudianteIds = normalizeEstudianteIds(rawIds);
+    const hasScopeChangedInDraft =
+      hasOverrideIds ||
+      (draft !== undefined &&
+        !areStudentScopesEqual(draft.estudianteIds, item.estudianteIds));
 
     if (!nextDesc) {
       setIndSaveFeedback((prev) => ({
@@ -539,6 +643,111 @@ export const ExtraacademicaWorkspaceView: React.FC<
           text: 'La descripción no puede estar vacía.',
         },
       }));
+      return;
+    }
+
+    const editScopeConfig = editIndGradeScopeMap[item.id];
+    const isMultiGradeEdit = editScopeConfig?.mode === 'multi';
+    const selectedTargetGrades = isMultiGradeEdit
+      ? Array.from(new Set(editScopeConfig.targetGrades))
+      : [activeGrado];
+
+    if (isMultiGradeEdit && selectedTargetGrades.length === 0) {
+      setIndSaveFeedback((prev) => ({
+        ...prev,
+        [item.id]: {
+          type: 'error',
+          text: 'Selecciona al menos un grado para aplicar la edición.',
+        },
+      }));
+      return;
+    }
+
+    const requiresMultiGradeRoute =
+      isMultiGradeEdit &&
+      (selectedTargetGrades.length > 1 || selectedTargetGrades[0] !== activeGrado);
+
+    if (requiresMultiGradeRoute && onUpdateExtraIndicatorAcrossGrades) {
+      const createIfMissing = editScopeConfig?.createIfMissing ?? true;
+      const matchingSet = new Set(getMatchingGradesForIndicator(item));
+      const existingTargets = selectedTargetGrades.filter((g) => matchingSet.has(g));
+      const missingTargets = selectedTargetGrades.filter((g) => !matchingSet.has(g));
+
+      if (existingTargets.length === 0 && !createIfMissing) {
+        setIndSaveFeedback((prev) => ({
+          ...prev,
+          [item.id]: {
+            type: 'error',
+            text: 'Este indicador no existe en los grados marcados. Activa la opción para crearlo o marca donde ya existe.',
+          },
+        }));
+        return;
+      }
+
+      setSavingIndId(item.id);
+      try {
+        const res = await onUpdateExtraIndicatorAcrossGrades({
+          materia,
+          sourceGrado: activeGrado,
+          sourceItemId: item.id,
+          originalDescripcion: item.descripcion,
+          targetGrados: selectedTargetGrades,
+          nextArea,
+          nextDescripcion: nextDesc,
+          nextVineta,
+          sourceGradeEstudianteIds: nextEstudianteIds,
+          hasSourceScopeOverride: hasScopeChangedInDraft,
+          createIfMissing,
+        });
+        if (!res.ok) {
+          setIndSaveFeedback((prev) => ({
+            ...prev,
+            [item.id]: {
+              type: 'error',
+              text: res.error ?? 'No se pudo guardar en la base de datos.',
+            },
+          }));
+          return;
+        }
+
+        setEditingIndDrafts((prev) => {
+          const next = { ...prev };
+          delete next[item.id];
+          return next;
+        });
+        setEditIndGradeScopeMap((prev) => {
+          const next = { ...prev };
+          delete next[item.id];
+          return next;
+        });
+        setExpandedGradesIndId((prev) => (prev === item.id ? null : prev));
+
+        const totalTouched =
+          (res.updatedCount ?? existingTargets.length) +
+          (res.createdCount ?? (createIfMissing ? missingTargets.length : 0));
+        setIndSaveFeedback((prev) => ({
+          ...prev,
+          [item.id]: {
+            type: 'ok',
+            text: `Guardado en ${totalTouched} grado${totalTouched === 1 ? '' : 's'}`,
+          },
+        }));
+        setBankHeaderFeedback(
+          `Indicador actualizado en ${totalTouched} grado${totalTouched === 1 ? '' : 's'}`
+        );
+        window.setTimeout(() => {
+          setBankHeaderFeedback(null);
+          setIndSaveFeedback((prev) => {
+            const next = { ...prev };
+            if (next[item.id]?.type === 'ok') {
+              delete next[item.id];
+            }
+            return next;
+          });
+        }, 2500);
+      } finally {
+        setSavingIndId(null);
+      }
       return;
     }
 
@@ -577,6 +786,12 @@ export const ExtraacademicaWorkspaceView: React.FC<
         delete next[item.id];
         return next;
       });
+      setEditIndGradeScopeMap((prev) => {
+        const next = { ...prev };
+        delete next[item.id];
+        return next;
+      });
+      setExpandedGradesIndId((prev) => (prev === item.id ? null : prev));
       setIndSaveFeedback((prev) => ({
         ...prev,
         [item.id]: {
@@ -1478,6 +1693,27 @@ export const ExtraacademicaWorkspaceView: React.FC<
                         );
                         const isAssignExpanded =
                           expandedAssignIndId === item.id;
+                        const isGradesExpanded =
+                          expandedGradesIndId === item.id;
+                        const matchingGrades =
+                          getMatchingGradesForIndicator(item);
+                        const editScopeConfig = editIndGradeScopeMap[item.id] ?? {
+                          mode: 'single' as const,
+                          targetGrades: [activeGrado],
+                          createIfMissing: true,
+                        };
+                        const isMultiGradeEdit =
+                          editScopeConfig.mode === 'multi';
+                        const selectedEditGrades = isMultiGradeEdit
+                          ? editScopeConfig.targetGrades
+                          : [activeGrado];
+                        const matchingSet = new Set(matchingGrades);
+                        const existingTargetGrades = selectedEditGrades.filter(
+                          (g) => matchingSet.has(g)
+                        );
+                        const missingTargetGrades = selectedEditGrades.filter(
+                          (g) => !matchingSet.has(g)
+                        );
                         const isSavingThis = savingIndId === item.id;
                         const rowFeedback = indSaveFeedback[item.id];
                         const validSelectedInGrade =
@@ -1568,6 +1804,45 @@ export const ExtraacademicaWorkspaceView: React.FC<
                                 <button
                                   type="button"
                                   onClick={() => {
+                                    if (isGradesExpanded) {
+                                      setExpandedGradesIndId(null);
+                                    } else {
+                                      setExpandedGradesIndId(item.id);
+                                      if (!editIndGradeScopeMap[item.id]) {
+                                        setEditScopeForIndicator(item, () => ({
+                                          mode:
+                                            matchingGrades.length > 1
+                                              ? 'multi'
+                                              : 'single',
+                                          targetGrades:
+                                            matchingGrades.length > 0
+                                              ? matchingGrades
+                                              : [activeGrado],
+                                          createIfMissing: true,
+                                        }));
+                                      }
+                                    }
+                                  }}
+                                  title="Elegir en qué grados aplicar cambios"
+                                  className={`inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold rounded-md border transition-colors cursor-pointer ${
+                                    isGradesExpanded || isMultiGradeEdit
+                                      ? 'bg-blue-700 text-white border-blue-700'
+                                      : 'bg-white text-blue-800 border-blue-200 hover:bg-blue-50'
+                                  }`}
+                                >
+                                  <Layers className="w-3 h-3" />
+                                  <span>
+                                    {isMultiGradeEdit
+                                      ? `Grados (${selectedEditGrades.length})`
+                                      : matchingGrades.length > 1
+                                        ? `Grados (${matchingGrades.length})`
+                                        : 'Grados'}
+                                  </span>
+                                </button>
+
+                                <button
+                                  type="button"
+                                  onClick={() => {
                                     setExpandedAssignIndId((prev) =>
                                       prev === item.id ? null : item.id
                                     );
@@ -1583,22 +1858,47 @@ export const ExtraacademicaWorkspaceView: React.FC<
                                   <span>Asignar alumnos</span>
                                 </button>
 
-                                {(isDirty || isSavingThis) && (
-                                  <button
-                                    type="button"
-                                    disabled={isSavingThis}
-                                    onClick={() =>
-                                      void handleCommitIndicatorEdit(item)
-                                    }
-                                    className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-white bg-blue-700 hover:bg-blue-800 disabled:opacity-60 rounded-md cursor-pointer"
-                                  >
-                                    <Check className="w-3 h-3" />
-                                    <span>
-                                      {isSavingThis
-                                        ? 'Guardando...'
-                                        : 'Guardar cambios'}
-                                    </span>
-                                  </button>
+                                {(isDirty ||
+                                  isSavingThis ||
+                                  (isMultiGradeEdit &&
+                                    missingTargetGrades.length > 0 &&
+                                    editScopeConfig.createIfMissing)) && (
+                                  <>
+                                    <button
+                                      type="button"
+                                      disabled={isSavingThis}
+                                      onClick={() =>
+                                        handleDiscardIndicatorEdit(item.id)
+                                      }
+                                      className="px-2 py-1 text-[11px] font-medium text-slate-600 hover:text-slate-900 bg-white border border-slate-200 hover:bg-slate-50 rounded-md cursor-pointer disabled:opacity-50"
+                                    >
+                                      Cancelar
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={
+                                        isSavingThis ||
+                                        !stripTextareaLineBreaks(currentDesc).trim() ||
+                                        (isMultiGradeEdit &&
+                                          (selectedEditGrades.length === 0 ||
+                                            (existingTargetGrades.length === 0 &&
+                                              !editScopeConfig.createIfMissing)))
+                                      }
+                                      onClick={() =>
+                                        void handleCommitIndicatorEdit(item)
+                                      }
+                                      className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-white bg-green-700 hover:bg-green-800 disabled:opacity-60 rounded-md cursor-pointer"
+                                    >
+                                      <Check className="w-3 h-3" />
+                                      <span>
+                                        {isSavingThis
+                                          ? 'Guardando...'
+                                          : isMultiGradeEdit
+                                            ? `Guardar en ${selectedEditGrades.length} ${selectedEditGrades.length === 1 ? 'grado' : 'grados'}`
+                                            : 'Guardar cambios'}
+                                      </span>
+                                    </button>
+                                  </>
                                 )}
 
                                 {rowFeedback?.type === 'ok' && !isDirty && (
@@ -1925,7 +2225,7 @@ export const ExtraacademicaWorkspaceView: React.FC<
                                         await handleCommitIndicatorEdit(item);
                                         setExpandedAssignIndId(null);
                                       }}
-                                      className="inline-flex items-center gap-1 px-3 py-1 text-[11px] font-semibold text-white bg-indigo-700 hover:bg-indigo-800 rounded-md cursor-pointer disabled:opacity-50"
+                                      className="inline-flex items-center gap-1 px-3 py-1 text-[11px] font-semibold text-white bg-green-700 hover:bg-green-800 rounded-md cursor-pointer disabled:opacity-50"
                                     >
                                       <Check className="w-3 h-3" />
                                       <span>
@@ -1939,6 +2239,248 @@ export const ExtraacademicaWorkspaceView: React.FC<
                               </div>
                             )}
 
+                            {(isDirty || isGradesExpanded) && (
+                              <div className="p-2.5 rounded-lg bg-slate-50 border border-slate-200 space-y-2">
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                  <div className="flex flex-wrap items-center gap-2">
+                                    <span className="text-[11px] font-semibold text-slate-700">
+                                      ¿En qué grados aplicar esta edición?
+                                    </span>
+                                    <div className="inline-flex rounded-lg border border-slate-200 bg-white p-0.5 gap-0.5">
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          setEditScopeForIndicator(item, (prev) => ({
+                                            ...prev,
+                                            mode: 'single',
+                                            targetGrades: [activeGrado],
+                                          }))
+                                        }
+                                        className={`px-2.5 py-1 text-[11px] font-semibold rounded-md transition-colors cursor-pointer ${
+                                          !isMultiGradeEdit
+                                            ? 'bg-blue-700 text-white'
+                                            : 'text-slate-600 hover:text-slate-900'
+                                        }`}
+                                      >
+                                        Solo {activeGrado}
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          setEditScopeForIndicator(item, (prev) => ({
+                                            ...prev,
+                                            mode: 'multi',
+                                            targetGrades:
+                                              prev.mode === 'multi' &&
+                                              prev.targetGrades.length > 0
+                                                ? prev.targetGrades
+                                                : matchingGrades.length > 0
+                                                  ? matchingGrades
+                                                  : [activeGrado],
+                                          }))
+                                        }
+                                        className={`px-2.5 py-1 text-[11px] font-semibold rounded-md transition-colors cursor-pointer ${
+                                          isMultiGradeEdit
+                                            ? 'bg-blue-700 text-white'
+                                            : 'text-slate-600 hover:text-slate-900'
+                                        }`}
+                                      >
+                                        Varios grados
+                                        {matchingGrades.length > 1
+                                          ? ` (existe en ${matchingGrades.length})`
+                                          : ''}
+                                      </button>
+                                    </div>
+                                  </div>
+
+                                  {isGradesExpanded && !isDirty && (
+                                    <button
+                                      type="button"
+                                      onClick={() => setExpandedGradesIndId(null)}
+                                      className="px-2 py-0.5 text-[11px] font-medium text-slate-500 hover:text-slate-800 cursor-pointer"
+                                    >
+                                      Cerrar
+                                    </button>
+                                  )}
+                                </div>
+
+                                {isMultiGradeEdit && (
+                                  <div className="space-y-2 pt-2 border-t border-slate-200/80">
+                                    <div className="flex flex-wrap items-center justify-between gap-2">
+                                      <span className="text-[11px] text-slate-600 font-medium">
+                                        Marca los grados a editar ({selectedEditGrades.length} seleccionados):
+                                      </span>
+                                      <div className="flex flex-wrap items-center gap-1.5">
+                                        {matchingGrades.length > 0 && (
+                                          <button
+                                            type="button"
+                                            onClick={() =>
+                                              setEditScopeForIndicator(item, (prev) => ({
+                                                ...prev,
+                                                mode: 'multi',
+                                                targetGrades: [...matchingGrades],
+                                              }))
+                                            }
+                                            className="px-2 py-0.5 text-[11px] font-medium bg-white hover:bg-slate-100 text-emerald-800 border border-emerald-200 rounded cursor-pointer"
+                                          >
+                                            Donde ya existe ({matchingGrades.length})
+                                          </button>
+                                        )}
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            setEditScopeForIndicator(item, (prev) => ({
+                                              ...prev,
+                                              mode: 'multi',
+                                              targetGrades: [...INICIAL_NIVELES],
+                                            }))
+                                          }
+                                          className="px-2 py-0.5 text-[11px] font-medium bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 rounded cursor-pointer"
+                                        >
+                                          Solo Inicial
+                                        </button>
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            setEditScopeForIndicator(item, (prev) => ({
+                                              ...prev,
+                                              mode: 'multi',
+                                              targetGrades: GRADOS_ESCOLARES.filter(
+                                                (g) => !isInicialNivel(g)
+                                              ),
+                                            }))
+                                          }
+                                          className="px-2 py-0.5 text-[11px] font-medium bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 rounded cursor-pointer"
+                                        >
+                                          Solo Primaria
+                                        </button>
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            setEditScopeForIndicator(item, (prev) => ({
+                                              ...prev,
+                                              mode: 'multi',
+                                              targetGrades: [...GRADOS_ESCOLARES],
+                                            }))
+                                          }
+                                          className="px-2 py-0.5 text-[11px] font-medium bg-white hover:bg-slate-100 text-blue-800 border border-blue-200 rounded cursor-pointer"
+                                        >
+                                          Todos
+                                        </button>
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            setEditScopeForIndicator(item, (prev) => ({
+                                              ...prev,
+                                              mode: 'multi',
+                                              targetGrades: [],
+                                            }))
+                                          }
+                                          className="px-2 py-0.5 text-[11px] font-medium bg-white hover:bg-slate-100 text-slate-500 border border-slate-200 rounded cursor-pointer"
+                                        >
+                                          Limpiar
+                                        </button>
+                                      </div>
+                                    </div>
+
+                                    <div className="flex flex-wrap gap-1.5">
+                                      {GRADOS_ESCOLARES.map((g) => {
+                                        const checked = selectedEditGrades.includes(g);
+                                        const existsInGrade = matchingSet.has(g);
+                                        return (
+                                          <button
+                                            key={g}
+                                            type="button"
+                                            aria-pressed={checked}
+                                            title={
+                                              existsInGrade
+                                                ? 'Este indicador ya existe en este grado'
+                                                : 'Aún no existe en este grado'
+                                            }
+                                            onClick={() =>
+                                              setEditScopeForIndicator(item, (prev) => ({
+                                                ...prev,
+                                                mode: 'multi',
+                                                targetGrades: prev.targetGrades.includes(g)
+                                                  ? prev.targetGrades.filter((itemG) => itemG !== g)
+                                                  : [...prev.targetGrades, g],
+                                              }))
+                                            }
+                                            className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded-md border transition-colors cursor-pointer ${
+                                              checked
+                                                ? 'bg-blue-700 text-white border-blue-700 shadow-2xs'
+                                                : 'bg-white text-slate-700 border-slate-200 hover:border-blue-300'
+                                            }`}
+                                          >
+                                            <span
+                                              className={`w-3.5 h-3.5 rounded-xs border flex items-center justify-center ${
+                                                checked
+                                                  ? 'bg-white text-blue-700 border-white'
+                                                  : 'border-slate-300 bg-white'
+                                              }`}
+                                            >
+                                              {checked && <Check className="w-2.5 h-2.5 stroke-[3]" />}
+                                            </span>
+                                            <span>{g}</span>
+                                            {existsInGrade && (
+                                              <span
+                                                className={`w-1.5 h-1.5 rounded-full ${
+                                                  checked ? 'bg-emerald-300' : 'bg-emerald-500'
+                                                }`}
+                                              />
+                                            )}
+                                          </button>
+                                        );
+                                      })}
+                                    </div>
+
+                                    {missingTargetGrades.length > 0 && (
+                                      <label className="flex items-start gap-2 text-[11px] text-slate-700 bg-white border border-slate-200 rounded-md px-2.5 py-1.5 cursor-pointer">
+                                        <input
+                                          type="checkbox"
+                                          checked={editScopeConfig.createIfMissing}
+                                          onChange={(e) =>
+                                            setEditScopeForIndicator(item, (prev) => ({
+                                              ...prev,
+                                              createIfMissing: e.target.checked,
+                                            }))
+                                          }
+                                          className="mt-0.5 w-3.5 h-3.5 rounded border-slate-300 text-blue-700 focus:ring-blue-500 shrink-0 cursor-pointer"
+                                        />
+                                        <span>
+                                          En{' '}
+                                          <strong>
+                                            {missingTargetGrades.join(', ')}
+                                          </strong>{' '}
+                                          este indicador aún no existe: crearlo también ahí al guardar.
+                                        </span>
+                                      </label>
+                                    )}
+
+                                    <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
+                                      <span>
+                                        {selectedEditGrades.length === 0
+                                          ? 'Selecciona al menos un grado.'
+                                          : missingTargetGrades.length > 0 &&
+                                              editScopeConfig.createIfMissing
+                                            ? `Se actualizará en ${existingTargetGrades.length} grado(s) y se agregará en ${missingTargetGrades.length} grado(s) nuevo(s).`
+                                            : `Se actualizará en ${existingTargetGrades.length} grado(s) donde existe.`}
+                                      </span>
+                                      {draft &&
+                                        !areStudentScopesEqual(
+                                          draft.estudianteIds,
+                                          item.estudianteIds
+                                        ) && (
+                                          <span className="text-indigo-700 font-medium">
+                                            La asignación de alumnos aplica solo a {activeGrado}.
+                                          </span>
+                                        )}
+                                    </div>
+                                  </div>
+                                )}
+                              </div>
+                            )}
+
                             <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100">
                               <div className="flex flex-wrap items-center gap-2">
                                 <span className="text-[11px] font-medium text-slate-600">
@@ -1948,7 +2490,7 @@ export const ExtraacademicaWorkspaceView: React.FC<
                                   size="sm"
                                   value={currentVineta}
                                   onChange={(vineta) => {
-                                    if (isDirty) {
+                                    if (isDirty || isMultiGradeEdit || isGradesExpanded) {
                                       handleStageIndicatorEdit(item, { vineta });
                                     } else {
                                       void handleCommitIndicatorEdit(item, {

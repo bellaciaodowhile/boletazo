@@ -199,7 +199,7 @@ export const FormatToolbar: React.FC<FormatToolbarProps> = ({
             <button
               type="button"
               onClick={onSaveTemplate}
-              className="px-2.5 py-1 text-xs font-medium text-blue-800 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-md cursor-pointer whitespace-nowrap"
+              className="px-2.5 py-1 text-xs font-semibold text-white bg-green-700 hover:bg-green-800 rounded-md cursor-pointer whitespace-nowrap shadow-2xs"
             >
               {justSaved ? 'Guardada' : 'Guardar'}
             </button>
@@ -279,7 +279,7 @@ export const FormatToolbar: React.FC<FormatToolbarProps> = ({
               <button
                 type="button"
                 onClick={onSaveTemplate}
-                className="px-2 py-1 text-xs font-medium text-blue-800 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-md cursor-pointer whitespace-nowrap"
+                className="px-2.5 py-1 text-xs font-semibold text-white bg-green-700 hover:bg-green-800 rounded-md cursor-pointer whitespace-nowrap shadow-2xs"
               >
                 {justSaved ? 'Guardada' : 'Guardar'}
               </button>

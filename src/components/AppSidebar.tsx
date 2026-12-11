@@ -7,6 +7,7 @@ import {
   FileText,
   FileUp,
   GraduationCap,
+  History,
   LayoutTemplate,
   ListChecks,
   LogOut,
@@ -432,6 +433,14 @@ export const AppSidebar: React.FC<AppSidebarProps> = ({
                       <Database className="w-4 h-4" />,
                       activeTab === 'supabase',
                       () => handleAction(() => onChangeTab('supabase'), isMobileDrawer),
+                      collapsedDesktop
+                    )}
+
+                    {renderNavButton(
+                      'Changelog',
+                      <History className="w-4 h-4" />,
+                      activeTab === 'changelog',
+                      () => handleAction(() => onChangeTab('changelog'), isMobileDrawer),
                       collapsedDesktop
                     )}
                   </div>

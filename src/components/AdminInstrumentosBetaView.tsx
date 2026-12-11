@@ -1154,7 +1154,7 @@ export const AdminInstrumentosBetaView: React.FC<
                 type="button"
                 onClick={handleSaveCurrent}
                 disabled={isSaving}
-                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 disabled:opacity-60 rounded-lg shadow-xs cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold text-white bg-green-700 hover:bg-green-800 disabled:opacity-60 rounded-lg shadow-xs cursor-pointer"
               >
                 <Save className="w-3.5 h-3.5" />
                 <span>
@@ -1268,7 +1268,7 @@ export const AdminInstrumentosBetaView: React.FC<
                   <button
                     type="button"
                     onClick={handleSaveCurrent}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-amber-950 bg-white border border-amber-300 hover:bg-amber-100 rounded-md cursor-pointer"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-green-700 hover:bg-green-800 rounded-md cursor-pointer"
                   >
                     <RefreshCw className="w-3.5 h-3.5" />
                     <span>Reintentar guardar</span>

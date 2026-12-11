@@ -10,7 +10,7 @@ import {
 } from '../types/school';
 import { GlobalStudentSearch } from './GlobalStudentSearch';
 
-export type WorkspaceTab = 'boletas' | 'editor' | 'supabase';
+export type WorkspaceTab = 'boletas' | 'editor' | 'supabase' | 'changelog';
 
 interface HeaderBarProps {
   session: UserSession;
@@ -68,6 +68,7 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
     }
     if (activeTab === 'editor') return 'Editar Plantilla';
     if (activeTab === 'supabase') return 'Supabase';
+    if (activeTab === 'changelog') return 'Changelog';
     if (schoolSection === 'indicadores') {
       return isAdmin || isSupervisor ? 'Indicadores por grado' : 'Indicadores del grado';
     }

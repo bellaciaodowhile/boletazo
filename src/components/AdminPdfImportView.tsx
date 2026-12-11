@@ -1045,7 +1045,7 @@ export const AdminPdfImportView: React.FC<AdminPdfImportViewProps> = ({
                     type="button"
                     disabled={isImporting}
                     onClick={() => void handleRetrySyncAll()}
-                    className="px-3 py-1.5 text-xs font-semibold text-white bg-red-700 hover:bg-red-800 disabled:opacity-50 rounded-md cursor-pointer"
+                    className="px-3 py-1.5 text-xs font-semibold text-white bg-green-700 hover:bg-green-800 disabled:opacity-50 rounded-md cursor-pointer"
                   >
                     Reintentar guardar en Supabase
                   </button>

@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Check, Copy, Mail, MessageCircle, X } from 'lucide-react';
+import { CURRENT_APP_VERSION } from '../data/changelog';
 
 const DEV_EMAIL = 'couzardi@gmail.com';
 const DEV_WHATSAPP_DISPLAY = '4122974011';
@@ -44,23 +45,31 @@ export const DeveloperFooter: React.FC<DeveloperFooterProps> = ({
     <>
       {variant === 'bar' ? (
         <footer className="shrink-0 bg-white/85 border-t border-slate-200/80 px-4 py-1 flex items-center justify-end">
-          <button
-            type="button"
-            onClick={() => setOpen(true)}
-            className="text-[11px] font-medium tracking-wide text-slate-400 hover:text-slate-600 transition-colors cursor-pointer select-none"
-          >
-            by lizardi
-          </button>
+          <div className="inline-flex items-center gap-1.5 text-[11px] font-medium tracking-wide text-slate-400 select-none">
+            <button
+              type="button"
+              onClick={() => setOpen(true)}
+              className="hover:text-slate-600 transition-colors cursor-pointer"
+            >
+              by lizardi
+            </button>
+            <span aria-hidden="true">·</span>
+            <span className="tabular-nums">{CURRENT_APP_VERSION}</span>
+          </div>
         </footer>
       ) : (
         <footer className="pt-6 text-center">
-          <button
-            type="button"
-            onClick={() => setOpen(true)}
-            className="text-[11px] font-medium tracking-wide text-slate-400 hover:text-slate-600 transition-colors cursor-pointer select-none"
-          >
-            by lizardi
-          </button>
+          <div className="inline-flex items-center gap-1.5 text-[11px] font-medium tracking-wide text-slate-400 select-none">
+            <button
+              type="button"
+              onClick={() => setOpen(true)}
+              className="hover:text-slate-600 transition-colors cursor-pointer"
+            >
+              by lizardi
+            </button>
+            <span aria-hidden="true">·</span>
+            <span className="tabular-nums">{CURRENT_APP_VERSION}</span>
+          </div>
         </footer>
       )}
 
@@ -82,7 +91,7 @@ export const DeveloperFooter: React.FC<DeveloperFooterProps> = ({
                   Contacto del desarrollador
                 </h2>
                 <p className="text-[11px] text-slate-500">
-                  Soporte y comunicación directa · Lizardi
+                  Soporte y comunicación directa · Lizardi · {CURRENT_APP_VERSION}
                 </p>
               </div>
               <button

@@ -22,6 +22,7 @@ export const APP_ROUTES = {
   plantilla: '/plantilla',
   editorLegacy: '/editor',
   supabase: '/supabase',
+  changelog: '/changelog',
   extraEvaluar: '/extraacademica/evaluar',
   extraIndicadores: '/extraacademica/indicadores',
 } as const;
@@ -94,6 +95,7 @@ export type ParsedRoute =
   | { kind: 'instrumentos' }
   | { kind: 'plantilla'; isLegacyAlias?: boolean }
   | { kind: 'supabase' }
+  | { kind: 'changelog' }
   | {
       kind: 'extra_evaluar';
       grado: GradoEscolar | null;
@@ -252,6 +254,10 @@ export function parseAppRoute(pathname: string): ParsedRoute {
     return { kind: 'supabase' };
   }
 
+  if (cleaned === APP_ROUTES.changelog) {
+    return { kind: 'changelog' };
+  }
+
   return { kind: 'not_found' };
 }
 
@@ -262,6 +268,7 @@ export function getRouteForWorkspace(
 ): string {
   if (tab === 'editor') return APP_ROUTES.plantilla;
   if (tab === 'supabase') return APP_ROUTES.supabase;
+  if (tab === 'changelog') return APP_ROUTES.changelog;
   switch (section) {
     case 'extraacademica_evaluar':
       return getExtraEvaluarRoute(grado);
@@ -326,7 +333,8 @@ export function sanitizePostLoginRedirect(
       parsed.kind === 'importar_pdfs' ||
       parsed.kind === 'instrumentos' ||
       parsed.kind === 'plantilla' ||
-      parsed.kind === 'supabase')
+      parsed.kind === 'supabase' ||
+      parsed.kind === 'changelog')
   ) {
     return APP_ROUTES.boletas;
   }
@@ -397,6 +405,8 @@ export function getRouteDocumentTitle(
       return 'Editor de Plantilla — Boletazo';
     case 'supabase':
       return 'Configuración Supabase — Boletazo';
+    case 'changelog':
+      return 'Changelog — Boletazo';
     case 'not_found':
       return 'Página no encontrada — Boletazo';
     default:

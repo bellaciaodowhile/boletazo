@@ -1,0 +1,199 @@
+export type ChangelogCategory =
+  | 'Plantilla y PDF'
+  | 'Indicadores'
+  | 'Extraacadémicas'
+  | 'Perfiles y Seguridad'
+  | 'Importación y Datos'
+  | 'Interfaz';
+
+export interface ChangelogEntry {
+  id: string;
+  version: string;
+  stageNumber: string;
+  order: number;
+  title: string;
+  periodLabel: string;
+  category: ChangelogCategory;
+  summary: string;
+  highlights: string[];
+}
+
+export const CHANGELOG_CATEGORIES: Array<'Todas' | ChangelogCategory> = [
+  'Todas',
+  'Plantilla y PDF',
+  'Indicadores',
+  'Extraacadémicas',
+  'Perfiles y Seguridad',
+  'Importación y Datos',
+  'Interfaz',
+];
+
+export const CHANGELOG_ENTRIES: ChangelogEntry[] = [
+  {
+    id: 'stage-01',
+    version: 'v0.1',
+    stageNumber: '01',
+    order: 1,
+    title: 'Fundación de Boletazo y editor visual de plantillas FPDF',
+    periodLabel: 'Creación inicial',
+    category: 'Plantilla y PDF',
+    summary:
+      'Construcción del núcleo de diseño visual milimetrado para crear boletas escolares fieles a la impresión oficial.',
+    highlights: [
+      'Lienzo milimetrado con soporte para tamaños A4, Carta, Oficio y dimensiones personalizadas, en orientación vertical u horizontal y con márgenes ajustables.',
+      'Herramientas para insertar textos, campos dinámicos ({{nombre_completo}}, {{grado}}, {{representante}}, {{proyecto_aprendizaje}}, etc.), tablas, líneas, rectángulos e imágenes institucionales.',
+      'Panel inspector lateral para ajustar tipografía, colores, bordes y rellenos, junto con historial de deshacer/rehacer y vista previa con datos de ejemplo.',
+      'Exportación e importación de plantillas en formato JSON y generador de código PHP/FPDF.',
+    ],
+  },
+  {
+    id: 'stage-02',
+    version: 'v0.2',
+    stageNumber: '02',
+    order: 2,
+    title: 'Gestión escolar por grados, boletas PDF y conexión con Supabase',
+    periodLabel: 'Base escolar y nube',
+    category: 'Importación y Datos',
+    summary:
+      'Incorporación del manejo completo de alumnos, boletas evaluativas, generación de PDF en el navegador y persistencia remota.',
+    highlights: [
+      'Módulos de Estudiantes y Boletas, Encabezado y proyecto (plantel, directora, código de plantel, año escolar y fecha de entrega) y banco de Indicadores por grado.',
+      'Generación de boletas PDF directamente en el navegador mediante jsPDF y descarga masiva por grado o sección en archivo ZIP.',
+      'Integración con Supabase para sincronizar plantel, maestras, estudiantes, boletas, plantilla activa y respaldo completo mediante esquema SQL configurable.',
+      'Modal de vaciado controlado de base de datos y avisos de estado al guardar cambios locales y remotos.',
+    ],
+  },
+  {
+    id: 'stage-03',
+    version: 'v0.3',
+    stageNumber: '03',
+    order: 3,
+    title: 'Control de acceso por usuario, Educación Inicial y maestras compartidas',
+    periodLabel: 'Multigrado y sesiones',
+    category: 'Perfiles y Seguridad',
+    summary:
+      'Acceso personalizado para cada docente y ampliación de grados escolares desde Educación Inicial hasta 6to Grado.',
+    highlights: [
+      'Pantalla de inicio de sesión por nombre de usuario con verificación contra la base de datos y persistencia segura de ruta tras recargar.',
+      'Cobertura completa para Educación Inicial (1er Nivel, 2do Nivel y 3er Nivel) y Educación Primaria (1er a 6to Grado).',
+      'Soporte para maestras compartidas en múltiples niveles (como los tres niveles de Educación Inicial) y sección personal «Mis datos de maestra».',
+      'Buscador global fijo de estudiantes en tiempo real por nombre, apellido, cédula escolar, grado o sección.',
+    ],
+  },
+  {
+    id: 'stage-04',
+    version: 'v0.4',
+    stageNumber: '04',
+    order: 4,
+    title: 'Importación masiva de nóminas PDF e Instrumentos de Evaluación (Beta)',
+    periodLabel: 'Automatización docente',
+    category: 'Importación y Datos',
+    summary:
+      'Herramientas administrativas para cargar listas oficiales en segundos y gestionar instrumentos de evaluación por grado.',
+    highlights: [
+      'Importador inteligente de PDFs de nóminas (compatible con formatos oficiales SAPCE), extrayendo grados, secciones, C.E./C.I., sexo, edad, fecha y lugar de nacimiento y representante.',
+      'Comparación previa contra los alumnos ya registrados para evitar duplicados al guardar en Supabase.',
+      'Módulo Instrumentos (Beta) exclusivo para el Administrador: creación de Escalas de Estimación, Listas de Cotejo, Rúbricas Analíticas y Registros de Observación con exportación a PDF.',
+    ],
+  },
+  {
+    id: 'stage-05',
+    version: 'v0.5',
+    stageNumber: '05',
+    order: 5,
+    title: 'Áreas extraacadémicas (Robótica, Inglés y Música) integradas en la boleta',
+    periodLabel: 'Áreas complementarias',
+    category: 'Extraacadémicas',
+    summary:
+      'Espacio dedicado para profesores especialistas y sincronización automática de sus indicadores dentro de la boleta oficial.',
+    highlights: [
+      'Cuentas independientes para profesores de Robótica, Inglés y Música con acceso transversal a todos los grados para cargar indicadores y evaluar estudiantes, sin acceso al resto de la gestión.',
+      'Integración directa de los indicadores y estimaciones extraacadémicas dentro de la boleta del estudiante como un indicador más de la tabla, eliminando los íconos decorativos de estrella.',
+      'Bloqueo de edición del texto y la estimación extraacadémica para maestras de aula: únicamente el profesor del área, el Supervisor (con confirmación) y el Administrador pueden modificarlos.',
+      'Ordenamiento unificado de indicadores regulares y extraacadémicos tanto por grado como en la boleta individual, respetando ese orden en el evaluador y en el PDF.',
+    ],
+  },
+  {
+    id: 'stage-06',
+    version: 'v0.6',
+    stageNumber: '06',
+    order: 6,
+    title: 'Indicadores individuales simplificados, viñetas y límite de 1 hoja',
+    periodLabel: 'Precisión en boletas',
+    category: 'Indicadores',
+    summary:
+      'Flujo simplificado para asignar indicadores a un solo alumno, selección de viñetas y control visual del ajuste en una sola página.',
+    highlights: [
+      'Botón directo «Agregar indicador solo para [Alumno]» tanto desde la vista de la boleta como desde el banco de indicadores, evitando asignarlo por error al resto del grado.',
+      'Selector de viñetas configurables por indicador (Square, Check, Point y Rombo) reflejadas en la vista previa y en el PDF generado.',
+      'Anclaje automático de elementos inferiores de la plantilla (como la leyenda y firmas) para que permanezcan pegados debajo de la tabla de indicadores sin desplazarse indebidamente.',
+      'Indicador visual en rojo sobre la boleta cuando la cantidad de indicadores o texto sobrepasa el límite de una sola hoja.',
+    ],
+  },
+  {
+    id: 'stage-07',
+    version: 'v0.7',
+    stageNumber: '07',
+    order: 7,
+    title: 'Perfil Supervisor con confirmaciones, sección Perfiles y auditoría',
+    periodLabel: 'Supervisión y trazabilidad',
+    category: 'Perfiles y Seguridad',
+    summary:
+      'Nuevo rol de supervisión integral con protección contra ediciones accidentales y registro de quién realizó cada actualización.',
+    highlights: [
+      'Creación del perfil Supervisor gestionado por el Administrador, con acceso a todos los grados, boletas, indicadores y evaluaciones (regulares y extraacadémicas), pero sin acceso al editor de plantilla ni a herramientas exclusivas de administración.',
+      'Diálogo obligatorio de confirmación para el Supervisor antes de guardar cambios en datos del estudiante, indicadores, orden o evaluaciones, permitiendo cancelar si fue un toque por error.',
+      'Renombramiento de la sección de gestión de usuarios a «Perfiles», agrupando Administrador, Maestras, Profesores de Extraacadémicas y Supervisores.',
+      'Registro de auditoría visible exclusivamente para el Administrador que muestra qué usuario y rol realizó la última actualización de cada indicador, boleta o dato escolar.',
+    ],
+  },
+  {
+    id: 'stage-08',
+    version: 'v0.8',
+    stageNumber: '08',
+    order: 8,
+    title: 'Video local bajo demanda, barra móvil y edición multigrado de indicadores',
+    periodLabel: 'Mejoras operativas',
+    category: 'Indicadores',
+    summary:
+      'Optimización del acceso, navegación móvil y edición masiva de indicadores en múltiples grados a la vez.',
+    highlights: [
+      'Carga local del video de demostración (/demo.mp4) y su previsualización (/demo-preview.jpg) desde la carpeta public/, descargando el video únicamente al pulsar Play.',
+      'Corrección de la barra superior y menú lateral en dispositivos móviles para que el botón «Cerrar sesión» y el desplazamiento del menú funcionen correctamente en pantallas pequeñas.',
+      'Edición simultánea de un indicador en varios grados a la vez (grado actual, grados donde ya existe, solo Inicial, solo Primaria, todos o selección manual con creación automática si aún no existe), disponible tanto en indicadores regulares como en extraacadémicos.',
+    ],
+  },
+  {
+    id: 'stage-09',
+    version: 'v0.9',
+    stageNumber: '09',
+    order: 9,
+    title: 'Botones de guardado en verde sólido y Changelog del Administrador',
+    periodLabel: 'Claridad e historial',
+    category: 'Interfaz',
+    summary:
+      'Estandarización visual de todos los botones de guardado y nueva pestaña administrativa para consultar la evolución completa de la app.',
+    highlights: [
+      'Estandarización de todos los botones «Guardar» de la aplicación (indicadores, asignaciones, perfiles, alumnos, recomendaciones, confirmaciones, plantilla, BD y reintentos) con fondo verde sólido para distinguirlos de inmediato.',
+      'Incorporación de la pestaña «Changelog» exclusiva para el Administrador con buscador, filtros por módulo y orden cronológico completo desde la creación de Boletazo.',
+    ],
+  },
+  {
+    id: 'stage-10',
+    version: 'v0.10',
+    stageNumber: '10',
+    order: 10,
+    title: 'Versionado en el pie de página y mensajes genéricos de acceso',
+    periodLabel: 'Versión actual',
+    category: 'Perfiles y Seguridad',
+    summary:
+      'Visibilidad permanente de la versión vigente junto a la firma del desarrollador y protección ante enumeración de cuentas en el inicio de sesión.',
+    highlights: [
+      'Visualización de la versión actual de la aplicación junto a «by lizardi» en el pie de página general y en la pantalla de acceso, sincronizada con el Changelog.',
+      'Unificación del mensaje de error en el inicio de sesión: al ingresar una credencial inválida o sin acceso, la aplicación indica únicamente que es errónea sin revelar el tipo de perfil ni detalles internos de la cuenta.',
+    ],
+  },
+];
+
+export const CURRENT_APP_VERSION =
+  CHANGELOG_ENTRIES[CHANGELOG_ENTRIES.length - 1]?.version ?? 'v0.1';

@@ -16,6 +16,7 @@ import {
   FileText,
   FileUp,
   GripVertical,
+  Layers,
   ListChecks,
   Loader2,
   Maximize2,
@@ -182,6 +183,24 @@ interface SchoolBoletasViewProps {
     ok: boolean;
     duplicates?: Array<{ grado: GradoEscolar; existing: IndicadorBase }>;
   };
+  onUpdateIndicatorAcrossGrades?: (params: {
+    sourceGrado: GradoEscolar;
+    sourceItemId: string;
+    originalDescripcion: string;
+    targetGrados: GradoEscolar[];
+    nextArea: string;
+    nextDescripcion: string;
+    nextVineta: IndicadorVineta;
+    sourceGradeEstudianteIds?: string[] | undefined;
+    hasSourceScopeOverride?: boolean;
+    createIfMissing?: boolean;
+  }) => Promise<{
+    ok: boolean;
+    error?: string;
+    updatedCount?: number;
+    createdCount?: number;
+    skippedGrades?: GradoEscolar[];
+  }>;
   onCreateStudent: (student: Estudiante, boleta: BoletaInforme) => void;
   onUpdateStudent: (student: Estudiante) => void;
   onUpdateBoleta: (boleta: BoletaInforme) => void;
@@ -238,6 +257,25 @@ interface SchoolBoletasViewProps {
     ok: boolean;
     duplicates?: Array<{ grado: GradoEscolar; existing: IndicadorBase }>;
   };
+  onUpdateExtraIndicatorAcrossGrades?: (params: {
+    materia: MateriaExtraacademica;
+    sourceGrado: GradoEscolar;
+    sourceItemId: string;
+    originalDescripcion: string;
+    targetGrados: GradoEscolar[];
+    nextArea: string;
+    nextDescripcion: string;
+    nextVineta: IndicadorVineta;
+    sourceGradeEstudianteIds?: string[] | undefined;
+    hasSourceScopeOverride?: boolean;
+    createIfMissing?: boolean;
+  }) => Promise<{
+    ok: boolean;
+    error?: string;
+    updatedCount?: number;
+    createdCount?: number;
+    skippedGrades?: GradoEscolar[];
+  }>;
   onUpdateExtraEvaluacion?: (
     studentId: string,
     indicadorId: string,
@@ -456,6 +494,7 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
   onUpdateGradeFechaEntrega,
   onSaveGradeIndicatorsBank,
   onAddIndicatorToGrades,
+  onUpdateIndicatorAcrossGrades,
   onCreateStudent,
   onUpdateStudent,
   onUpdateBoleta,
@@ -490,6 +529,7 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
   onDeleteSupervisor,
   onSaveExtraIndicatorsBank,
   onAddExtraIndicatorToGrades,
+  onUpdateExtraIndicatorAcrossGrades,
   onUpdateExtraEvaluacion,
   indicadoresOrdenPorGrado = {},
   indicadoresOrdenPorEstudiante = {},
@@ -690,6 +730,17 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
       }
     >
   >({});
+  const [editIndGradeScopeMap, setEditIndGradeScopeMap] = useState<
+    Record<
+      string,
+      {
+        mode: 'single' | 'multi';
+        targetGrades: GradoEscolar[];
+        createIfMissing: boolean;
+      }
+    >
+  >({});
+  const [expandedGradesIndId, setExpandedGradesIndId] = useState<string | null>(null);
   const [expandedAssignIndId, setExpandedAssignIndId] = useState<string | null>(null);
   const [assignIndStudentSearch, setAssignIndStudentSearch] = useState('');
   const [bankScopeFilter, setBankScopeFilter] = useState<string>('all');
@@ -1812,8 +1863,10 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
     setAddIndStudentSearch('');
     setBankScopeFilter('all');
     setExpandedAssignIndId(null);
+    setExpandedGradesIndId(null);
     setAssignIndStudentSearch('');
     setEditingIndDrafts({});
+    setEditIndGradeScopeMap({});
     setIndSaveFeedback({});
     setAddIndFeedback(null);
   }, [activeBankGrado, bankAreaMode]);
@@ -2360,12 +2413,65 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
     });
   };
 
+  const getMatchingGradesForIndicator = (item: IndicadorBase): GradoEscolar[] => {
+    const normDesc = normalizeIndicatorCompareText(item.descripcion);
+    return availableGradosForUser.filter((g) => {
+      const list = activeExtraMateria
+        ? extraIndicadoresBanco[activeExtraMateria]?.[g] ?? []
+        : gradeIndicatorsBank[g] ?? [];
+      if (g === activeBankGrado) {
+        return list.some((entry) => entry.id === item.id);
+      }
+      return list.some(
+        (entry) => normalizeIndicatorCompareText(entry.descripcion) === normDesc
+      );
+    });
+  };
+
+  const setEditScopeForIndicator = (
+    item: IndicadorBase,
+    updater: (prev: {
+      mode: 'single' | 'multi';
+      targetGrades: GradoEscolar[];
+      createIfMissing: boolean;
+    }) => {
+      mode: 'single' | 'multi';
+      targetGrades: GradoEscolar[];
+      createIfMissing: boolean;
+    }
+  ) => {
+    setIndSaveFeedback((prev) => {
+      if (!prev[item.id]) return prev;
+      const next = { ...prev };
+      delete next[item.id];
+      return next;
+    });
+    setEditIndGradeScopeMap((prev) => {
+      const existing = prev[item.id] ?? {
+        mode: 'single' as const,
+        targetGrades: [activeBankGrado],
+        createIfMissing: true,
+      };
+      return {
+        ...prev,
+        [item.id]: updater(existing),
+      };
+    });
+  };
+
   const handleDiscardIndicatorEdit = (indId: string) => {
     setEditingIndDrafts((prev) => {
       const next = { ...prev };
       delete next[indId];
       return next;
     });
+    setEditIndGradeScopeMap((prev) => {
+      if (!prev[indId]) return prev;
+      const next = { ...prev };
+      delete next[indId];
+      return next;
+    });
+    setExpandedGradesIndId((prev) => (prev === indId ? null : prev));
     setIndSaveFeedback((prev) => {
       if (!prev[indId]) return prev;
       const next = { ...prev };
@@ -2401,12 +2507,174 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
         ? draft.estudianteIds
         : item.estudianteIds;
     const nextEstudianteIds = normalizeEstudianteIds(rawNextScope);
+    const hasScopeChangedInDraft =
+      hasOverrideScope ||
+      (draft !== undefined &&
+        !areStudentScopesEqual(draft.estudianteIds, item.estudianteIds));
 
     if (!nextDesc) {
       showIndCardFeedback(item.id, {
         type: 'error',
         text: 'La descripción del indicador no puede quedar vacía.',
       });
+      return;
+    }
+
+    const editScopeConfig = editIndGradeScopeMap[item.id];
+    const isMultiGradeEdit =
+      (canViewAllGrades || isMultiGradeTeacher) &&
+      editScopeConfig?.mode === 'multi';
+    const selectedTargetGrades = isMultiGradeEdit
+      ? Array.from(new Set(editScopeConfig.targetGrades))
+      : [activeBankGrado];
+
+    if (isMultiGradeEdit && selectedTargetGrades.length === 0) {
+      showIndCardFeedback(item.id, {
+        type: 'error',
+        text: 'Selecciona al menos un grado para aplicar la edición.',
+      });
+      return;
+    }
+
+    const requiresMultiGradeRoute =
+      isMultiGradeEdit &&
+      (selectedTargetGrades.length > 1 ||
+        selectedTargetGrades[0] !== activeBankGrado);
+
+    if (requiresMultiGradeRoute) {
+      const createIfMissing = editScopeConfig?.createIfMissing ?? true;
+      const matchingSet = new Set(getMatchingGradesForIndicator(item));
+      const existingTargets = selectedTargetGrades.filter((g) => matchingSet.has(g));
+      const missingTargets = selectedTargetGrades.filter((g) => !matchingSet.has(g));
+
+      if (existingTargets.length === 0 && !createIfMissing) {
+        showIndCardFeedback(item.id, {
+          type: 'error',
+          text: 'Este indicador no existe en los grados marcados. Activa la opción para crearlo o marca donde ya existe.',
+        });
+        return;
+      }
+
+      const normNewDesc = normalizeIndicatorCompareText(nextDesc);
+      const normOrigDesc = normalizeIndicatorCompareText(item.descripcion);
+      const conflictGrades: GradoEscolar[] = [];
+      for (const g of selectedTargetGrades) {
+        const list = activeExtraMateria
+          ? extraIndicadoresBanco[activeExtraMateria]?.[g] ?? []
+          : gradeIndicatorsBank[g] ?? [];
+        const matchInG =
+          g === activeBankGrado
+            ? list.find((it) => it.id === item.id)
+            : list.find(
+                (it) => normalizeIndicatorCompareText(it.descripcion) === normOrigDesc
+              );
+        const dupOther = list.find(
+          (other) =>
+            other.id !== matchInG?.id &&
+            normalizeIndicatorCompareText(other.descripcion) === normNewDesc
+        );
+        if (dupOther) {
+          conflictGrades.push(g);
+        }
+      }
+      if (conflictGrades.length > 0) {
+        showIndCardFeedback(item.id, {
+          type: 'error',
+          text: `Ya existe otro indicador igual en: ${conflictGrades.join(', ')}.`,
+        });
+        return;
+      }
+
+      runWithSupervisorConfirm(
+        {
+          title: 'Confirmar edición de indicador en varios grados',
+          description: `Se aplicarán los cambios en ${selectedTargetGrades.length} grado(s): ${selectedTargetGrades.join(', ')}${
+            activeExtraMateria ? ` (${activeExtraMateria})` : ''
+          }.`,
+          details: [
+            `Área: ${nextArea}`,
+            `Descripción: ${nextDesc}`,
+            ...(missingTargets.length > 0 && createIfMissing
+              ? [`También se agregará en: ${missingTargets.join(', ')}`]
+              : []),
+          ],
+          confirmLabel: `Guardar en ${selectedTargetGrades.length} grados`,
+        },
+        async () => {
+          setSavingIndId(item.id);
+          try {
+            let res:
+              | {
+                  ok: boolean;
+                  error?: string;
+                  updatedCount?: number;
+                  createdCount?: number;
+                }
+              | undefined;
+            if (activeExtraMateria && onUpdateExtraIndicatorAcrossGrades) {
+              res = await onUpdateExtraIndicatorAcrossGrades({
+                materia: activeExtraMateria,
+                sourceGrado: activeBankGrado,
+                sourceItemId: item.id,
+                originalDescripcion: item.descripcion,
+                targetGrados: selectedTargetGrades,
+                nextArea,
+                nextDescripcion: nextDesc,
+                nextVineta,
+                sourceGradeEstudianteIds: nextEstudianteIds,
+                hasSourceScopeOverride: hasScopeChangedInDraft,
+                createIfMissing,
+              });
+            } else if (!activeExtraMateria && onUpdateIndicatorAcrossGrades) {
+              res = await onUpdateIndicatorAcrossGrades({
+                sourceGrado: activeBankGrado,
+                sourceItemId: item.id,
+                originalDescripcion: item.descripcion,
+                targetGrados: selectedTargetGrades,
+                nextArea,
+                nextDescripcion: nextDesc,
+                nextVineta,
+                sourceGradeEstudianteIds: nextEstudianteIds,
+                hasSourceScopeOverride: hasScopeChangedInDraft,
+                createIfMissing,
+              });
+            }
+
+            if (res && !res.ok) {
+              showIndCardFeedback(item.id, {
+                type: 'error',
+                text: res.error ?? 'No se pudo guardar en Supabase.',
+              });
+              return;
+            }
+
+            setEditingIndDrafts((prev) => {
+              const copy = { ...prev };
+              delete copy[item.id];
+              return copy;
+            });
+            setEditIndGradeScopeMap((prev) => {
+              const copy = { ...prev };
+              delete copy[item.id];
+              return copy;
+            });
+            setExpandedGradesIndId((prev) => (prev === item.id ? null : prev));
+
+            const totalTouched =
+              (res?.updatedCount ?? existingTargets.length) +
+              (res?.createdCount ?? (createIfMissing ? missingTargets.length : 0));
+            showIndCardFeedback(item.id, {
+              type: 'ok',
+              text: `Guardado en ${totalTouched} grado${totalTouched === 1 ? '' : 's'}`,
+            });
+            showBankHeaderToast(
+              `Indicador actualizado en ${totalTouched} grado${totalTouched === 1 ? '' : 's'}`
+            );
+          } finally {
+            setSavingIndId((prev) => (prev === item.id ? null : prev));
+          }
+        }
+      );
       return;
     }
 
@@ -2467,6 +2735,12 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
             delete copy[item.id];
             return copy;
           });
+          setEditIndGradeScopeMap((prev) => {
+            const copy = { ...prev };
+            delete copy[item.id];
+            return copy;
+          });
+          setExpandedGradesIndId((prev) => (prev === item.id ? null : prev));
           showIndCardFeedback(item.id, {
             type: 'ok',
             text: 'Guardado',
@@ -2918,7 +3192,7 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
                     setRetryingSync(false);
                   }
                 }}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-semibold text-white bg-red-600 hover:bg-red-700 disabled:opacity-50 rounded-md cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-semibold text-white bg-green-700 hover:bg-green-800 disabled:opacity-50 rounded-md cursor-pointer"
               >
                 <RefreshCw
                   className={`w-3.5 h-3.5 ${retryingSync ? 'animate-spin' : ''}`}
@@ -3132,7 +3406,7 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
 
               <button
                 type="submit"
-                className="w-full sm:w-auto flex items-center justify-center gap-1.5 px-4 py-1.5 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-md cursor-pointer"
+                className="w-full sm:w-auto flex items-center justify-center gap-1.5 px-4 py-1.5 text-xs font-semibold text-white bg-green-700 hover:bg-green-800 rounded-md cursor-pointer"
               >
                 {teacherProfileSaved ? (
                   <>
@@ -4109,6 +4383,29 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
                           activeBankStudents
                         );
                         const isAssignExpanded = expandedAssignIndId === item.id;
+                        const isGradesExpanded = expandedGradesIndId === item.id;
+                        const canEditMultiGrades =
+                          canViewAllGrades || isMultiGradeTeacher;
+                        const matchingGrades = canEditMultiGrades
+                          ? getMatchingGradesForIndicator(item)
+                          : [activeBankGrado];
+                        const editScopeConfig = editIndGradeScopeMap[item.id] ?? {
+                          mode: 'single' as const,
+                          targetGrades: [activeBankGrado],
+                          createIfMissing: true,
+                        };
+                        const isMultiGradeEdit =
+                          canEditMultiGrades && editScopeConfig.mode === 'multi';
+                        const selectedEditGrades = isMultiGradeEdit
+                          ? editScopeConfig.targetGrades
+                          : [activeBankGrado];
+                        const matchingSet = new Set(matchingGrades);
+                        const existingTargetGrades = selectedEditGrades.filter((g) =>
+                          matchingSet.has(g)
+                        );
+                        const missingTargetGrades = selectedEditGrades.filter(
+                          (g) => !matchingSet.has(g)
+                        );
                         const isDirty = Boolean(draft);
                         const isSavingThis = savingIndId === item.id;
                         const rowFeedback = indSaveFeedback[item.id];
@@ -4211,6 +4508,46 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
                               </div>
 
                               <div className="flex flex-wrap items-center gap-1 shrink-0">
+                                {canEditMultiGrades && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      if (isGradesExpanded) {
+                                        setExpandedGradesIndId(null);
+                                      } else {
+                                        setExpandedGradesIndId(item.id);
+                                        if (!editIndGradeScopeMap[item.id]) {
+                                          setEditScopeForIndicator(item, () => ({
+                                            mode:
+                                              matchingGrades.length > 1
+                                                ? 'multi'
+                                                : 'single',
+                                            targetGrades:
+                                              matchingGrades.length > 0
+                                                ? matchingGrades
+                                                : [activeBankGrado],
+                                            createIfMissing: true,
+                                          }));
+                                        }
+                                      }
+                                    }}
+                                    title="Elegir en qué grados aplicar cambios"
+                                    className={`inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded-md border transition-colors cursor-pointer ${
+                                      isGradesExpanded || isMultiGradeEdit
+                                        ? 'bg-blue-700 text-white border-blue-700'
+                                        : 'bg-white text-blue-800 border-blue-200 hover:bg-blue-50'
+                                    }`}
+                                  >
+                                    <Layers className="w-3 h-3" />
+                                    <span>
+                                      {isMultiGradeEdit
+                                        ? `Grados (${selectedEditGrades.length})`
+                                        : matchingGrades.length > 1
+                                          ? `Grados (${matchingGrades.length})`
+                                          : 'Grados'}
+                                    </span>
+                                  </button>
+                                )}
                                 <button
                                   type="button"
                                   onClick={() => {
@@ -4230,7 +4567,10 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
                                   <UserCheck className="w-3 h-3" />
                                   <span>Asignar alumnos</span>
                                 </button>
-                                {isDirty && (
+                                {(isDirty ||
+                                  (isMultiGradeEdit &&
+                                    missingTargetGrades.length > 0 &&
+                                    editScopeConfig.createIfMissing)) && (
                                   <>
                                     <button
                                       type="button"
@@ -4242,12 +4582,25 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
                                     </button>
                                     <button
                                       type="button"
-                                      disabled={isSavingThis || !currentDesc.trim()}
+                                      disabled={
+                                        isSavingThis ||
+                                        !currentDesc.trim() ||
+                                        (isMultiGradeEdit &&
+                                          (selectedEditGrades.length === 0 ||
+                                            (existingTargetGrades.length === 0 &&
+                                              !editScopeConfig.createIfMissing)))
+                                      }
                                       onClick={() => void handleCommitIndicatorEdit(item)}
-                                      className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-md cursor-pointer disabled:opacity-50"
+                                      className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-white bg-green-700 hover:bg-green-800 rounded-md cursor-pointer disabled:opacity-50"
                                     >
                                       <Save className="w-3 h-3" />
-                                      <span>{isSavingThis ? 'Guardando...' : 'Guardar cambios'}</span>
+                                      <span>
+                                        {isSavingThis
+                                          ? 'Guardando...'
+                                          : isMultiGradeEdit
+                                            ? `Guardar en ${selectedEditGrades.length} ${selectedEditGrades.length === 1 ? 'grado' : 'grados'}`
+                                            : 'Guardar cambios'}
+                                      </span>
                                     </button>
                                   </>
                                 )}
@@ -4551,7 +4904,7 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
                                         await handleCommitIndicatorEdit(item);
                                         setExpandedAssignIndId(null);
                                       }}
-                                      className="inline-flex items-center gap-1 px-3 py-1 text-[11px] font-semibold text-white bg-indigo-700 hover:bg-indigo-800 rounded-md cursor-pointer disabled:opacity-50"
+                                      className="inline-flex items-center gap-1 px-3 py-1 text-[11px] font-semibold text-white bg-green-700 hover:bg-green-800 rounded-md cursor-pointer disabled:opacity-50"
                                     >
                                       <Save className="w-3 h-3" />
                                       <span>
@@ -4560,6 +4913,252 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
                                     </button>
                                   )}
                                 </div>
+                              </div>
+                            )}
+
+                            {canEditMultiGrades && (isDirty || isGradesExpanded) && (
+                              <div className="p-2.5 rounded-lg bg-slate-50 border border-slate-200 space-y-2">
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                  <div className="flex flex-wrap items-center gap-2">
+                                    <span className="text-[11px] font-semibold text-slate-700">
+                                      ¿En qué grados aplicar esta edición?
+                                    </span>
+                                    <div className="inline-flex rounded-lg border border-slate-200 bg-white p-0.5 gap-0.5">
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          setEditScopeForIndicator(item, (prev) => ({
+                                            ...prev,
+                                            mode: 'single',
+                                            targetGrades: [activeBankGrado],
+                                          }))
+                                        }
+                                        className={`px-2.5 py-1 text-[11px] font-semibold rounded-md transition-colors cursor-pointer ${
+                                          !isMultiGradeEdit
+                                            ? 'bg-blue-700 text-white'
+                                            : 'text-slate-600 hover:text-slate-900'
+                                        }`}
+                                      >
+                                        Solo {activeBankGrado}
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          setEditScopeForIndicator(item, (prev) => ({
+                                            ...prev,
+                                            mode: 'multi',
+                                            targetGrades:
+                                              prev.mode === 'multi' &&
+                                              prev.targetGrades.length > 0
+                                                ? prev.targetGrades
+                                                : matchingGrades.length > 0
+                                                  ? matchingGrades
+                                                  : [activeBankGrado],
+                                          }))
+                                        }
+                                        className={`px-2.5 py-1 text-[11px] font-semibold rounded-md transition-colors cursor-pointer ${
+                                          isMultiGradeEdit
+                                            ? 'bg-blue-700 text-white'
+                                            : 'text-slate-600 hover:text-slate-900'
+                                        }`}
+                                      >
+                                        Varios grados
+                                        {matchingGrades.length > 1
+                                          ? ` (existe en ${matchingGrades.length})`
+                                          : ''}
+                                      </button>
+                                    </div>
+                                  </div>
+
+                                  {isGradesExpanded && !isDirty && (
+                                    <button
+                                      type="button"
+                                      onClick={() => setExpandedGradesIndId(null)}
+                                      className="px-2 py-0.5 text-[11px] font-medium text-slate-500 hover:text-slate-800 cursor-pointer"
+                                    >
+                                      Cerrar
+                                    </button>
+                                  )}
+                                </div>
+
+                                {isMultiGradeEdit && (
+                                  <div className="space-y-2 pt-2 border-t border-slate-200/80">
+                                    <div className="flex flex-wrap items-center justify-between gap-2">
+                                      <span className="text-[11px] text-slate-600 font-medium">
+                                        Marca los grados a editar ({selectedEditGrades.length} seleccionados):
+                                      </span>
+                                      <div className="flex flex-wrap items-center gap-1.5">
+                                        {matchingGrades.length > 0 && (
+                                          <button
+                                            type="button"
+                                            onClick={() =>
+                                              setEditScopeForIndicator(item, (prev) => ({
+                                                ...prev,
+                                                mode: 'multi',
+                                                targetGrades: [...matchingGrades],
+                                              }))
+                                            }
+                                            className="px-2 py-0.5 text-[11px] font-medium bg-white hover:bg-slate-100 text-emerald-800 border border-emerald-200 rounded cursor-pointer"
+                                          >
+                                            Donde ya existe ({matchingGrades.length})
+                                          </button>
+                                        )}
+                                        {canViewAllGrades && (
+                                          <>
+                                            <button
+                                              type="button"
+                                              onClick={() =>
+                                                setEditScopeForIndicator(item, (prev) => ({
+                                                  ...prev,
+                                                  mode: 'multi',
+                                                  targetGrades: [...INICIAL_NIVELES],
+                                                }))
+                                              }
+                                              className="px-2 py-0.5 text-[11px] font-medium bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 rounded cursor-pointer"
+                                            >
+                                              Solo Inicial
+                                            </button>
+                                            <button
+                                              type="button"
+                                              onClick={() =>
+                                                setEditScopeForIndicator(item, (prev) => ({
+                                                  ...prev,
+                                                  mode: 'multi',
+                                                  targetGrades: availableGradosForUser.filter(
+                                                    (g) => !isInicialNivel(g)
+                                                  ),
+                                                }))
+                                              }
+                                              className="px-2 py-0.5 text-[11px] font-medium bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 rounded cursor-pointer"
+                                            >
+                                              Solo Primaria
+                                            </button>
+                                          </>
+                                        )}
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            setEditScopeForIndicator(item, (prev) => ({
+                                              ...prev,
+                                              mode: 'multi',
+                                              targetGrades: [...availableGradosForUser],
+                                            }))
+                                          }
+                                          className="px-2 py-0.5 text-[11px] font-medium bg-white hover:bg-slate-100 text-blue-800 border border-blue-200 rounded cursor-pointer"
+                                        >
+                                          Todos
+                                        </button>
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            setEditScopeForIndicator(item, (prev) => ({
+                                              ...prev,
+                                              mode: 'multi',
+                                              targetGrades: [],
+                                            }))
+                                          }
+                                          className="px-2 py-0.5 text-[11px] font-medium bg-white hover:bg-slate-100 text-slate-500 border border-slate-200 rounded cursor-pointer"
+                                        >
+                                          Limpiar
+                                        </button>
+                                      </div>
+                                    </div>
+
+                                    <div className="flex flex-wrap gap-1.5">
+                                      {availableGradosForUser.map((g) => {
+                                        const checked = selectedEditGrades.includes(g);
+                                        const existsInGrade = matchingSet.has(g);
+                                        return (
+                                          <button
+                                            key={g}
+                                            type="button"
+                                            aria-pressed={checked}
+                                            title={
+                                              existsInGrade
+                                                ? 'Este indicador ya existe en este grado'
+                                                : 'Aún no existe en este grado'
+                                            }
+                                            onClick={() =>
+                                              setEditScopeForIndicator(item, (prev) => ({
+                                                ...prev,
+                                                mode: 'multi',
+                                                targetGrades: prev.targetGrades.includes(g)
+                                                  ? prev.targetGrades.filter((itemG) => itemG !== g)
+                                                  : [...prev.targetGrades, g],
+                                              }))
+                                            }
+                                            className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded-md border transition-colors cursor-pointer ${
+                                              checked
+                                                ? 'bg-blue-700 text-white border-blue-700 shadow-2xs'
+                                                : 'bg-white text-slate-700 border-slate-200 hover:border-blue-300'
+                                            }`}
+                                          >
+                                            <span
+                                              className={`w-3.5 h-3.5 rounded-xs border flex items-center justify-center ${
+                                                checked
+                                                  ? 'bg-white text-blue-700 border-white'
+                                                  : 'border-slate-300 bg-white'
+                                              }`}
+                                            >
+                                              {checked && <Check className="w-2.5 h-2.5 stroke-[3]" />}
+                                            </span>
+                                            <span>{g}</span>
+                                            {existsInGrade && (
+                                              <span
+                                                className={`w-1.5 h-1.5 rounded-full ${
+                                                  checked ? 'bg-emerald-300' : 'bg-emerald-500'
+                                                }`}
+                                              />
+                                            )}
+                                          </button>
+                                        );
+                                      })}
+                                    </div>
+
+                                    {missingTargetGrades.length > 0 && (
+                                      <label className="flex items-start gap-2 text-[11px] text-slate-700 bg-white border border-slate-200 rounded-md px-2.5 py-1.5 cursor-pointer">
+                                        <input
+                                          type="checkbox"
+                                          checked={editScopeConfig.createIfMissing}
+                                          onChange={(e) =>
+                                            setEditScopeForIndicator(item, (prev) => ({
+                                              ...prev,
+                                              createIfMissing: e.target.checked,
+                                            }))
+                                          }
+                                          className="mt-0.5 w-3.5 h-3.5 rounded border-slate-300 text-blue-700 focus:ring-blue-500 shrink-0 cursor-pointer"
+                                        />
+                                        <span>
+                                          En{' '}
+                                          <strong>
+                                            {missingTargetGrades.join(', ')}
+                                          </strong>{' '}
+                                          este indicador aún no existe: crearlo también ahí al guardar.
+                                        </span>
+                                      </label>
+                                    )}
+
+                                    <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
+                                      <span>
+                                        {selectedEditGrades.length === 0
+                                          ? 'Selecciona al menos un grado.'
+                                          : missingTargetGrades.length > 0 &&
+                                              editScopeConfig.createIfMissing
+                                            ? `Se actualizará en ${existingTargetGrades.length} grado(s) y se agregará en ${missingTargetGrades.length} grado(s) nuevo(s).`
+                                            : `Se actualizará en ${existingTargetGrades.length} grado(s) donde existe, conservando las evaluaciones existentes.`}
+                                      </span>
+                                      {draft &&
+                                        !areStudentScopesEqual(
+                                          draft.estudianteIds,
+                                          item.estudianteIds
+                                        ) && (
+                                          <span className="text-indigo-700 font-medium">
+                                            La asignación de alumnos aplica solo a {activeBankGrado}.
+                                          </span>
+                                        )}
+                                    </div>
+                                  </div>
+                                )}
                               </div>
                             )}
 
@@ -4572,7 +5171,7 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
                                   size="sm"
                                   value={currentVineta}
                                   onChange={(vineta) => {
-                                    if (isDirty) {
+                                    if (isDirty || isMultiGradeEdit || isGradesExpanded) {
                                       handleStageIndicatorEdit(item, { vineta });
                                     } else {
                                       void handleCommitIndicatorEdit(item, { vineta });
@@ -4812,7 +5411,7 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
                           type="button"
                           disabled={adminUserSaving || adminUserVerifying}
                           onClick={() => void handleSaveAdminUserForm()}
-                          className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-lg cursor-pointer disabled:opacity-50"
+                          className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-green-700 hover:bg-green-800 rounded-lg cursor-pointer disabled:opacity-50"
                         >
                           <Save className="w-3.5 h-3.5" />
                           <span>
@@ -4912,7 +5511,7 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
                                   type="button"
                                   disabled={adminUserSaving || adminUserVerifying}
                                   onClick={() => void handleSaveAdminUserForm()}
-                                  className="inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-semibold text-white bg-red-700 hover:bg-red-800 rounded cursor-pointer disabled:opacity-50"
+                                  className="inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-semibold text-white bg-green-700 hover:bg-green-800 rounded cursor-pointer disabled:opacity-50"
                                 >
                                   <RefreshCw className="w-3 h-3" />
                                   <span>Guardar y verificar nuevamente</span>
@@ -5185,7 +5784,7 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
                           <button
                             type="button"
                             onClick={() => void handleSaveExistingTeacherUsuario(m)}
-                            className="px-2.5 py-1 text-[11px] font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-md cursor-pointer"
+                            className="px-2.5 py-1 text-[11px] font-semibold text-white bg-green-700 hover:bg-green-800 rounded-md cursor-pointer"
                           >
                             Guardar usuario
                           </button>
@@ -5494,7 +6093,7 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
                               <button
                                 type="button"
                                 onClick={() => void handleSaveExistingExtraUsuario(p)}
-                                className="px-2.5 py-1 text-[11px] font-semibold text-white bg-indigo-700 hover:bg-indigo-800 rounded-md cursor-pointer whitespace-nowrap"
+                                className="px-2.5 py-1 text-[11px] font-semibold text-white bg-green-700 hover:bg-green-800 rounded-md cursor-pointer whitespace-nowrap"
                               >
                                 Guardar usuario
                               </button>
@@ -5804,7 +6403,7 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
                               <button
                                 type="button"
                                 onClick={() => void handleSaveExistingSupUsuario(s)}
-                                className="px-2.5 py-1 text-[11px] font-semibold text-white bg-amber-700 hover:bg-amber-800 rounded-md cursor-pointer whitespace-nowrap"
+                                className="px-2.5 py-1 text-[11px] font-semibold text-white bg-green-700 hover:bg-green-800 rounded-md cursor-pointer whitespace-nowrap"
                               >
                                 Guardar usuario
                               </button>
@@ -6325,7 +6924,7 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
                   </button>
                   <button
                     type="submit"
-                    className="px-3 py-1 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded cursor-pointer"
+                    className="px-3 py-1 text-xs font-semibold text-white bg-green-700 hover:bg-green-800 rounded cursor-pointer"
                   >
                     Guardar alumno
                   </button>
@@ -6881,7 +7480,7 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
                           <button
                             type="button"
                             onClick={handleSupervisorConfirmSection1}
-                            className="inline-flex items-center gap-1.5 px-3 py-1 text-xs font-semibold text-white bg-amber-700 hover:bg-amber-800 rounded-md cursor-pointer"
+                            className="inline-flex items-center gap-1.5 px-3 py-1 text-xs font-semibold text-white bg-green-700 hover:bg-green-800 rounded-md cursor-pointer"
                           >
                             <Save className="w-3.5 h-3.5" />
                             <span>Guardar cambios</span>
@@ -7925,7 +8524,7 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
                                 }
                               );
                             }}
-                            className="inline-flex items-center gap-1.5 px-3 py-1 text-xs font-semibold text-white bg-amber-700 hover:bg-amber-800 rounded-md cursor-pointer"
+                            className="inline-flex items-center gap-1.5 px-3 py-1 text-xs font-semibold text-white bg-green-700 hover:bg-green-800 rounded-md cursor-pointer"
                           >
                             <Save className="w-3.5 h-3.5" />
                             <span>Guardar recomendaciones</span>
@@ -8924,7 +9523,11 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
                   className={`w-full sm:w-auto flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-semibold text-white rounded-lg cursor-pointer disabled:opacity-50 ${
                     pendingSupervisorConfirm.danger
                       ? 'bg-red-600 hover:bg-red-700'
-                      : 'bg-amber-700 hover:bg-amber-800'
+                      : (pendingSupervisorConfirm.confirmLabel ?? '')
+                            .toLowerCase()
+                            .includes('guardar')
+                        ? 'bg-green-700 hover:bg-green-800'
+                        : 'bg-amber-700 hover:bg-amber-800'
                   }`}
                 >
                   {supervisorConfirmBusy ? (

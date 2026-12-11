@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
+import { AdminChangelogView } from './components/AdminChangelogView';
 import { AppSidebar } from './components/AppSidebar';
 import { AuthGate } from './components/AuthGate';
 import {
@@ -84,6 +85,7 @@ import {
   IndicadorBase,
   IndicadorEvaluado,
   IndicadorNivel,
+  IndicadorVineta,
   InstrumentoEvaluacion,
   Maestra,
   MateriaExtraacademica,
@@ -865,6 +867,9 @@ export default function App() {
     if (session.role === 'admin' && parsedRoute.kind === 'supabase') {
       return 'supabase';
     }
+    if (session.role === 'admin' && parsedRoute.kind === 'changelog') {
+      return 'changelog';
+    }
     return 'boletas';
   }, [session, parsedRoute]);
 
@@ -1001,7 +1006,8 @@ export default function App() {
         parsedRoute.kind === 'importar_pdfs' ||
         parsedRoute.kind === 'instrumentos' ||
         parsedRoute.kind === 'plantilla' ||
-        parsedRoute.kind === 'supabase')
+        parsedRoute.kind === 'supabase' ||
+        parsedRoute.kind === 'changelog')
     ) {
       navigate(APP_ROUTES.boletas, { replace: true });
       return;
@@ -2361,6 +2367,223 @@ export default function App() {
     return { ok: true };
   };
 
+  const handleUpdateExtraIndicatorAcrossGrades = async (params: {
+    materia: MateriaExtraacademica;
+    sourceGrado: GradoEscolar;
+    sourceItemId: string;
+    originalDescripcion: string;
+    targetGrados: GradoEscolar[];
+    nextArea: string;
+    nextDescripcion: string;
+    nextVineta: IndicadorVineta;
+    sourceGradeEstudianteIds?: string[] | undefined;
+    hasSourceScopeOverride?: boolean;
+    createIfMissing?: boolean;
+  }): Promise<{
+    ok: boolean;
+    error?: string;
+    updatedCount?: number;
+    createdCount?: number;
+    skippedGrades?: GradoEscolar[];
+  }> => {
+    const {
+      materia,
+      sourceGrado,
+      sourceItemId,
+      originalDescripcion,
+      targetGrados,
+      nextArea,
+      nextDescripcion,
+      nextVineta,
+      sourceGradeEstudianteIds,
+      hasSourceScopeOverride,
+      createIfMissing = false,
+    } = params;
+
+    if (!session) {
+      return { ok: false, error: 'Sesión requerida.' };
+    }
+    if (
+      session.role !== 'admin' &&
+      session.role !== 'supervisor' &&
+      (session.role !== 'extraacademica' ||
+        session.materiaExtraacademica !== materia)
+    ) {
+      return {
+        ok: false,
+        error: 'Sin permisos para editar indicadores de esta área extraacadémica.',
+      };
+    }
+
+    const allowedGrados = Array.from(new Set(targetGrados));
+    if (allowedGrados.length === 0) {
+      return { ok: false, error: 'Selecciona al menos un grado.' };
+    }
+
+    const cleanArea = nextArea.trim() || materia;
+    const cleanDesc = nextDescripcion.trim();
+    if (!cleanDesc) {
+      return { ok: false, error: 'La descripción no puede quedar vacía.' };
+    }
+    const cleanVineta = normalizeIndicadorVineta(nextVineta);
+    const normOrigDesc = originalDescripcion.trim().replace(/\s+/g, ' ').toLowerCase();
+    const normNewDesc = cleanDesc.replace(/\s+/g, ' ').toLowerCase();
+
+    const prev = schoolStateRef.current;
+    const prevAll = prev.extraacademicaIndicadoresBanco ?? {};
+    const prevMateriaMap = prevAll[materia] ?? {};
+
+    const conflictGrades: GradoEscolar[] = [];
+    for (const g of allowedGrados) {
+      const list = prevMateriaMap[g] ?? [];
+      const match =
+        g === sourceGrado
+          ? list.find((it) => it.id === sourceItemId)
+          : list.find(
+              (it) =>
+                it.descripcion.trim().replace(/\s+/g, ' ').toLowerCase() ===
+                normOrigDesc
+            );
+      const duplicateOther = list.find(
+        (it) =>
+          it.id !== match?.id &&
+          it.descripcion.trim().replace(/\s+/g, ' ').toLowerCase() === normNewDesc
+      );
+      if (duplicateOther) {
+        conflictGrades.push(g);
+      }
+    }
+    if (conflictGrades.length > 0) {
+      return {
+        ok: false,
+        error: `Ya existe otro indicador igual en: ${conflictGrades.join(', ')}.`,
+      };
+    }
+
+    const nextMateriaMap: Partial<Record<GradoEscolar, IndicadorBase[]>> = {
+      ...prevMateriaMap,
+    };
+    let nextIndAudit = {
+      ...(prev.auditoriaActualizaciones?.indicadoresBanco ?? {}),
+    };
+    const skippedGrades: GradoEscolar[] = [];
+    let updatedCount = 0;
+    let createdCount = 0;
+
+    allowedGrados.forEach((g, idx) => {
+      const prevList = prevMateriaMap[g] ?? [];
+      const match =
+        g === sourceGrado
+          ? prevList.find((it) => it.id === sourceItemId)
+          : prevList.find(
+              (it) =>
+                it.descripcion.trim().replace(/\s+/g, ' ').toLowerCase() ===
+                normOrigDesc
+            );
+
+      if (match) {
+        const rawNextList: IndicadorBase[] = prevList.map((entry) => {
+          if (entry.id !== match.id) return entry;
+          const nextIds =
+            g === sourceGrado && hasSourceScopeOverride
+              ? normalizeEstudianteIds(sourceGradeEstudianteIds)
+              : normalizeEstudianteIds(entry.estudianteIds);
+          const updated: IndicadorBase = {
+            id: entry.id,
+            area: cleanArea,
+            descripcion: cleanDesc,
+            vineta: cleanVineta,
+          };
+          if (nextIds !== undefined) {
+            updated.estudianteIds = nextIds;
+          }
+          return updated;
+        });
+        const { stampedList, nextIndAudit: stampedAudit } = stampBankWithAudit(
+          prevList,
+          rawNextList,
+          nextIndAudit
+        );
+        nextMateriaMap[g] = stampedList;
+        nextIndAudit = stampedAudit;
+        updatedCount += 1;
+      } else if (createIfMissing) {
+        const newItem: IndicadorBase = {
+          id: `ind_extra_${Date.now()}_${idx}_${Math.random().toString(36).slice(2, 6)}`,
+          area: cleanArea,
+          descripcion: cleanDesc,
+          vineta: cleanVineta,
+        };
+        const { stampedList, nextIndAudit: stampedAudit } = stampBankWithAudit(
+          prevList,
+          [...prevList, newItem],
+          nextIndAudit
+        );
+        nextMateriaMap[g] = stampedList;
+        nextIndAudit = stampedAudit;
+        createdCount += 1;
+      } else {
+        skippedGrades.push(g);
+      }
+    });
+
+    if (updatedCount === 0 && createdCount === 0) {
+      return {
+        ok: false,
+        error: 'Este indicador no existe en ninguno de los grados seleccionados.',
+      };
+    }
+
+    const nextBanco: ExtraacademicaIndicadoresBanco = {
+      ...prevAll,
+      [materia]: nextMateriaMap,
+    };
+
+    const nextState: SchoolDatabaseState = {
+      ...prev,
+      extraacademicaIndicadoresBanco: nextBanco,
+      auditoriaActualizaciones: {
+        ...(prev.auditoriaActualizaciones ?? {}),
+        indicadoresBanco: nextIndAudit,
+      },
+    };
+    schoolStateRef.current = nextState;
+    setSchoolState(nextState);
+
+    const saveRes = await runTrackedSave(
+      async (): Promise<{ ok: boolean; error?: string }> => {
+        if (!supabaseReady) return { ok: true };
+        const res = await pushExtraacademicaIndicadoresToSupabase(
+          supabaseConfig,
+          nextBanco
+        );
+        if (!res.ok) {
+          const msg =
+            res.error ??
+            'No se pudieron guardar los indicadores extraacadémicos en Supabase.';
+          setSupabaseSyncError(msg);
+          return { ok: false, error: msg };
+        }
+        await pushLatestAuditoriaIfReady();
+        setSupabaseSyncError(null);
+        return { ok: true };
+      },
+      (res) => res.ok,
+      {
+        savingMsg: 'Guardando cambios en indicadores...',
+        successMsg: 'Guardado correctamente',
+        getError: (res) => res.error,
+      }
+    );
+
+    return {
+      ...saveRes,
+      updatedCount,
+      createdCount,
+      skippedGrades,
+    };
+  };
+
   const handleUpdateExtraEvaluacion = (
     studentId: string,
     indicadorId: string,
@@ -3260,6 +3483,239 @@ export default function App() {
       }
     );
     return { ok: true };
+  };
+
+  const handleUpdateIndicatorAcrossGrades = async (params: {
+    sourceGrado: GradoEscolar;
+    sourceItemId: string;
+    originalDescripcion: string;
+    targetGrados: GradoEscolar[];
+    nextArea: string;
+    nextDescripcion: string;
+    nextVineta: IndicadorVineta;
+    sourceGradeEstudianteIds?: string[] | undefined;
+    hasSourceScopeOverride?: boolean;
+    createIfMissing?: boolean;
+  }): Promise<{
+    ok: boolean;
+    error?: string;
+    updatedCount?: number;
+    createdCount?: number;
+    skippedGrades?: GradoEscolar[];
+  }> => {
+    const {
+      sourceGrado,
+      sourceItemId,
+      originalDescripcion,
+      targetGrados,
+      nextArea,
+      nextDescripcion,
+      nextVineta,
+      sourceGradeEstudianteIds,
+      hasSourceScopeOverride,
+      createIfMissing = false,
+    } = params;
+
+    if (!session || session.role === 'extraacademica') {
+      return { ok: false, error: 'Sin permisos para editar indicadores.' };
+    }
+
+    const allowedGrados = Array.from(
+      new Set(
+        targetGrados.filter(
+          (g) =>
+            session.role === 'admin' ||
+            session.role === 'supervisor' ||
+            hasSessionGradeAccess(session, g)
+        )
+      )
+    );
+    if (allowedGrados.length === 0) {
+      return { ok: false, error: 'Selecciona al menos un grado válido.' };
+    }
+
+    const cleanArea = nextArea.trim() || 'General';
+    const cleanDesc = nextDescripcion.trim();
+    if (!cleanDesc) {
+      return {
+        ok: false,
+        error: 'La descripción del indicador no puede quedar vacía.',
+      };
+    }
+    const cleanVineta = normalizeIndicadorVineta(nextVineta);
+    const normOrigDesc = originalDescripcion.trim().replace(/\s+/g, ' ').toLowerCase();
+    const normNewDesc = cleanDesc.replace(/\s+/g, ' ').toLowerCase();
+
+    const prev = schoolStateRef.current;
+    const currentBankMap = buildGradeIndicatorsMap(prev);
+
+    const conflictGrades: GradoEscolar[] = [];
+    for (const g of allowedGrados) {
+      const list = currentBankMap[g] ?? [];
+      const match =
+        g === sourceGrado
+          ? list.find((it) => it.id === sourceItemId)
+          : list.find(
+              (it) =>
+                it.descripcion.trim().replace(/\s+/g, ' ').toLowerCase() ===
+                normOrigDesc
+            );
+      const duplicateOther = list.find(
+        (it) =>
+          it.id !== match?.id &&
+          it.descripcion.trim().replace(/\s+/g, ' ').toLowerCase() === normNewDesc
+      );
+      if (duplicateOther) {
+        conflictGrades.push(g);
+      }
+    }
+    if (conflictGrades.length > 0) {
+      return {
+        ok: false,
+        error: `Ya existe otro indicador igual en: ${conflictGrades.join(', ')}.`,
+      };
+    }
+
+    const nextBanco: Partial<Record<GradoEscolar, IndicadorBase[]>> = {
+      ...currentBankMap,
+    };
+    let nextIndAudit = {
+      ...(prev.auditoriaActualizaciones?.indicadoresBanco ?? {}),
+    };
+    const touchedGrados: GradoEscolar[] = [];
+    const skippedGrades: GradoEscolar[] = [];
+    let updatedCount = 0;
+    let createdCount = 0;
+
+    allowedGrados.forEach((g, idx) => {
+      const prevList = currentBankMap[g] ?? [];
+      const match =
+        g === sourceGrado
+          ? prevList.find((it) => it.id === sourceItemId)
+          : prevList.find(
+              (it) =>
+                it.descripcion.trim().replace(/\s+/g, ' ').toLowerCase() ===
+                normOrigDesc
+            );
+
+      if (match) {
+        const rawNextList: IndicadorBase[] = prevList.map((entry) => {
+          if (entry.id !== match.id) return entry;
+          const nextIds =
+            g === sourceGrado && hasSourceScopeOverride
+              ? normalizeEstudianteIds(sourceGradeEstudianteIds)
+              : normalizeEstudianteIds(entry.estudianteIds);
+          const updated: IndicadorBase = {
+            id: entry.id,
+            area: cleanArea,
+            descripcion: cleanDesc,
+            vineta: cleanVineta,
+          };
+          if (nextIds !== undefined) {
+            updated.estudianteIds = nextIds;
+          }
+          return updated;
+        });
+        const { stampedList, nextIndAudit: stampedAudit } = stampBankWithAudit(
+          prevList,
+          rawNextList,
+          nextIndAudit
+        );
+        nextBanco[g] = stampedList;
+        nextIndAudit = stampedAudit;
+        touchedGrados.push(g);
+        updatedCount += 1;
+      } else if (createIfMissing) {
+        const newItem: IndicadorBase = {
+          id: `ind_${Date.now()}_${idx}_${Math.random().toString(36).slice(2, 6)}`,
+          area: cleanArea,
+          descripcion: cleanDesc,
+          vineta: cleanVineta,
+        };
+        const { stampedList, nextIndAudit: stampedAudit } = stampBankWithAudit(
+          prevList,
+          [...prevList, newItem],
+          nextIndAudit
+        );
+        nextBanco[g] = stampedList;
+        nextIndAudit = stampedAudit;
+        touchedGrados.push(g);
+        createdCount += 1;
+      } else {
+        skippedGrades.push(g);
+      }
+    });
+
+    if (touchedGrados.length === 0) {
+      return {
+        ok: false,
+        error: 'Este indicador no existe en ninguno de los grados seleccionados.',
+      };
+    }
+
+    const touchedSet = new Set(touchedGrados);
+    const now = new Date().toISOString();
+    const nextBoletas = prev.boletas.map((b) => {
+      if (!touchedSet.has(b.grado)) return b;
+      const gradeBank = nextBanco[b.grado] ?? [];
+      const nextIndicadores: IndicadorEvaluado[] = gradeBank
+        .filter((base) => doesIndicatorApplyToStudent(base, b.estudianteId))
+        .map((base) => {
+          const existingById = b.indicadores.find((i) => i.id === base.id);
+          const existingByText =
+            existingById ??
+            b.indicadores.find(
+              (i) =>
+                i.area.trim().toLowerCase() === base.area.trim().toLowerCase() &&
+                i.descripcion.trim().toLowerCase() ===
+                  base.descripcion.trim().toLowerCase()
+            );
+          return {
+            id: base.id,
+            area: base.area,
+            descripcion: base.descripcion,
+            nivel: existingByText?.nivel ?? '',
+            vineta: normalizeIndicadorVineta(base.vineta),
+          };
+        });
+      return {
+        ...b,
+        indicadores: nextIndicadores,
+        updatedAt: now,
+      };
+    });
+
+    const nextState: SchoolDatabaseState = {
+      ...prev,
+      indicadoresBanco: nextBanco,
+      boletas: nextBoletas,
+      auditoriaActualizaciones: {
+        ...(prev.auditoriaActualizaciones ?? {}),
+        indicadoresBanco: nextIndAudit,
+      },
+    };
+    schoolStateRef.current = nextState;
+    setSchoolState(nextState);
+
+    const saveRes = await runTrackedSave(
+      async (): Promise<{ ok: boolean; error?: string }> => {
+        if (!supabaseReady) return { ok: true };
+        return enqueueBankAndGradeBoletasSave(touchedGrados);
+      },
+      (res) => res.ok,
+      {
+        savingMsg: 'Guardando cambios en indicadores...',
+        successMsg: 'Guardado correctamente',
+        getError: (res) => res.error,
+      }
+    );
+
+    return {
+      ...saveRes,
+      updatedCount,
+      createdCount,
+      skippedGrades,
+    };
   };
 
   const handleCreateStudent = (student: Estudiante, boleta: BoletaInforme) => {
@@ -4870,7 +5326,7 @@ export default function App() {
     if (!clean) {
       return {
         ok: false,
-        error: 'Ingresa tu usuario asignado para iniciar sesión.',
+        error: 'Ingresa tu credencial para iniciar sesión.',
       };
     }
 
@@ -5016,8 +5472,7 @@ export default function App() {
       if (!found.activa) {
         return {
           ok: false,
-          error:
-            'Tu cuenta docente está inactiva en este momento. Contacta al Administrador del plantel.',
+          error: 'Credencial errónea. Verifica e intenta nuevamente.',
         };
       }
 
@@ -5178,8 +5633,7 @@ export default function App() {
         if (!foundSupervisor.activa) {
           return {
             ok: false,
-            error:
-              'Tu cuenta de supervisor está inactiva en este momento. Contacta al Administrador del plantel.',
+            error: 'Credencial errónea. Verifica e intenta nuevamente.',
           };
         }
 
@@ -5269,16 +5723,14 @@ export default function App() {
 
       return {
         ok: false,
-        error:
-          'Usuario no reconocido. Verifica tu usuario asignado con el Administrador del plantel.',
+        error: 'Credencial errónea. Verifica e intenta nuevamente.',
       };
     }
 
     if (!foundExtra.activa) {
       return {
         ok: false,
-        error:
-          'Tu cuenta de extraacadémica está inactiva en este momento. Contacta al Administrador del plantel.',
+        error: 'Credencial errónea. Verifica e intenta nuevamente.',
       };
     }
 
@@ -5547,6 +5999,7 @@ export default function App() {
               }}
               onSaveExtraIndicatorsBank={handleSaveExtraIndicatorsBank}
               onAddExtraIndicatorToGrades={handleAddExtraIndicatorToGrades}
+              onUpdateExtraIndicatorAcrossGrades={handleUpdateExtraIndicatorAcrossGrades}
               onUpdateExtraEvaluacion={handleUpdateExtraEvaluacion}
               supabaseSyncError={supabaseSyncError}
               onDismissSupabaseSyncError={() => setSupabaseSyncError(null)}
@@ -5594,6 +6047,7 @@ export default function App() {
               onUpdateGradeFechaEntrega={handleUpdateGradeFechaEntrega}
               onSaveGradeIndicatorsBank={handleSaveGradeIndicatorsBank}
               onAddIndicatorToGrades={handleAddIndicatorToGrades}
+              onUpdateIndicatorAcrossGrades={handleUpdateIndicatorAcrossGrades}
               onCreateStudent={handleCreateStudent}
               onUpdateStudent={handleUpdateStudent}
               onUpdateBoleta={handleUpdateBoleta}
@@ -5709,6 +6163,11 @@ export default function App() {
               onAddExtraIndicatorToGrades={
                 session.role === 'admin' || session.role === 'supervisor'
                   ? handleAddExtraIndicatorToGrades
+                  : undefined
+              }
+              onUpdateExtraIndicatorAcrossGrades={
+                session.role === 'admin' || session.role === 'supervisor'
+                  ? handleUpdateExtraIndicatorAcrossGrades
                   : undefined
               }
               onUpdateExtraEvaluacion={
@@ -5991,6 +6450,10 @@ export default function App() {
           onResetLocalDemoData={() => setSchoolState(createSeedSchoolState())}
           onOpenClearDatabaseModal={() => setClearDbModalOpen(true)}
         />
+      )}
+
+      {!isNotFoundRoute && effectiveTab === 'changelog' && session.role === 'admin' && (
+        <AdminChangelogView />
       )}
         </main>
       </div>
