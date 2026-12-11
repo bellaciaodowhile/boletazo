@@ -5,6 +5,7 @@ import {
   ArrowUp,
   Check,
   CheckCircle2,
+  ClipboardCheck,
   GripVertical,
   Layers,
   ListChecks,
@@ -41,6 +42,7 @@ import {
   IndicadorVinetaIcon,
   IndicadorVinetaSelector,
 } from './IndicadorVinetaIcon';
+import { VerificarEvaluacionModal } from './VerificarEvaluacionModal';
 
 interface ExtraacademicaWorkspaceViewProps {
   session: UserSession;
@@ -262,6 +264,7 @@ export const ExtraacademicaWorkspaceView: React.FC<
   // Mobile pane toggle for Evaluación
   const [mobilePane, setMobilePane] = useState<'alumnos' | 'evaluar'>('alumnos');
   const [studentSearchQuery, setStudentSearchQuery] = useState('');
+  const [verifyEvalOpen, setVerifyEvalOpen] = useState(false);
 
   const filteredGradeStudents = useMemo(() => {
     if (!studentSearchQuery.trim()) return gradeStudents;
@@ -2583,6 +2586,16 @@ export const ExtraacademicaWorkspaceView: React.FC<
                     className="w-full pl-8 pr-2.5 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-md focus:bg-white focus:outline-none focus:border-blue-600"
                   />
                 </div>
+
+                <button
+                  type="button"
+                  disabled={gradeStudents.length === 0}
+                  onClick={() => setVerifyEvalOpen(true)}
+                  className="w-full flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded-md disabled:opacity-45 cursor-pointer transition-colors"
+                >
+                  <ClipboardCheck className="w-3.5 h-3.5 shrink-0" />
+                  <span>Verificar evaluación</span>
+                </button>
               </div>
 
               <div className="flex-1 overflow-y-auto divide-y divide-slate-100">
@@ -2955,14 +2968,25 @@ export const ExtraacademicaWorkspaceView: React.FC<
 
                   {/* Lista de indicadores aplicables para marcar estimación */}
                   <section className="bg-white border border-slate-200 rounded-xl p-4 space-y-3.5">
-                    <div>
-                      <h3 className="text-xs font-bold text-slate-900">
-                        Estimación de {materia} (
-                        {selectedStudentApplicableIndicators.length})
-                      </h3>
-                      <p className="text-[11px] text-slate-500 mt-0.5">
-                        Las maestras de {selectedStudent.grado} verán automáticamente estas estimaciones en el panel del estudiante.
-                      </p>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <h3 className="text-xs font-bold text-slate-900">
+                          Estimación de {materia} (
+                          {selectedStudentApplicableIndicators.length})
+                        </h3>
+                        <p className="text-[11px] text-slate-500 mt-0.5">
+                          Las maestras de {selectedStudent.grado} verán automáticamente estas estimaciones en el panel del estudiante.
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={gradeStudents.length === 0}
+                        onClick={() => setVerifyEvalOpen(true)}
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded-md whitespace-nowrap disabled:opacity-45 cursor-pointer transition-colors"
+                      >
+                        <ClipboardCheck className="w-3.5 h-3.5 shrink-0" />
+                        <span>Verificar evaluación</span>
+                      </button>
                     </div>
 
                     {selectedStudentApplicableIndicators.length === 0 ? (
@@ -3305,6 +3329,29 @@ export const ExtraacademicaWorkspaceView: React.FC<
           </div>
         </div>
       )}
+
+      <VerificarEvaluacionModal
+        isOpen={verifyEvalOpen}
+        onClose={() => setVerifyEvalOpen(false)}
+        mode="extraacademica"
+        sessionRole={session.role}
+        extraMateria={materia}
+        availableGrados={GRADOS_ESCOLARES}
+        initialGrado={activeGrado}
+        estudiantes={estudiantes}
+        extraIndicadoresBanco={extraIndicadoresBanco}
+        extraEvaluaciones={extraEvaluaciones}
+        onSelectStudent={(est) => {
+          if (
+            studentSearchQuery.trim() &&
+            !matchesStudentGlobalSearch(est, undefined, studentSearchQuery)
+          ) {
+            setStudentSearchQuery('');
+          }
+          onSelectStudentIdInUrl(est.id, est.grado);
+          setMobilePane('evaluar');
+        }}
+      />
     </div>
   );
 };

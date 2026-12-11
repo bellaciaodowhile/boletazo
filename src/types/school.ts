@@ -329,6 +329,7 @@ export interface AuditoriaActualizaciones {
 
 export type WorkspaceSection =
   | 'boletas'
+  | 'todas_boletas'
   | 'indicadores'
   | 'plantel_maestras'
   | 'importar_pdfs'

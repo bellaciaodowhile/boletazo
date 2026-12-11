@@ -69,6 +69,7 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
     if (activeTab === 'editor') return 'Editar Plantilla';
     if (activeTab === 'supabase') return 'Supabase';
     if (activeTab === 'changelog') return 'Changelog';
+    if (schoolSection === 'todas_boletas') return 'Todas las boletas';
     if (schoolSection === 'indicadores') {
       return isAdmin || isSupervisor ? 'Indicadores por grado' : 'Indicadores del grado';
     }

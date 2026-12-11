@@ -881,6 +881,8 @@ export default function App() {
         : 'extraacademica_evaluar';
     }
     switch (parsedRoute.kind) {
+      case 'todas_boletas':
+        return 'todas_boletas';
       case 'indicadores':
         return 'indicadores';
       case 'directora_maestras':

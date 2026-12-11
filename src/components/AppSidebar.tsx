@@ -8,6 +8,7 @@ import {
   FileUp,
   GraduationCap,
   History,
+  LayoutGrid,
   LayoutTemplate,
   ListChecks,
   LogOut,
@@ -323,6 +324,17 @@ export const AppSidebar: React.FC<AppSidebarProps> = ({
                   () =>
                     handleAction(() => {
                       onSelectSchoolSection('boletas');
+                    }, isMobileDrawer),
+                  collapsedDesktop
+                )}
+
+                {renderNavButton(
+                  'Todas las boletas',
+                  <LayoutGrid className="w-4 h-4" />,
+                  activeTab === 'boletas' && schoolSection === 'todas_boletas',
+                  () =>
+                    handleAction(() => {
+                      onSelectSchoolSection('todas_boletas');
                     }, isMobileDrawer),
                   collapsedDesktop
                 )}

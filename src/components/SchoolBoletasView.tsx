@@ -8,6 +8,7 @@ import {
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
+  ClipboardCheck,
   Clock,
   Copy,
   Download,
@@ -96,6 +97,8 @@ import {
 } from './AdminPdfImportView';
 import { AutoGrowTextarea, stripTextareaLineBreaks } from './AutoGrowTextarea';
 import { BoletaOverflowInfo, BoletaPreviewSheet } from './BoletaPreviewSheet';
+import { TodasLasBoletasView } from './TodasLasBoletasView';
+import { VerificarEvaluacionModal } from './VerificarEvaluacionModal';
 import {
   IndicadorVinetaIcon,
   IndicadorVinetaSelector,
@@ -612,6 +615,14 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
   const [previewCollapsed, setPreviewCollapsed] = useState(false);
   const [previewOverflow, setPreviewOverflow] = useState<BoletaOverflowInfo | null>(null);
   const [retryingSync, setRetryingSync] = useState(false);
+  const [verifyEvalOpen, setVerifyEvalOpen] = useState(false);
+  const [verifyEvalInitialGrado, setVerifyEvalInitialGrado] = useState<
+    'Todos' | GradoEscolar
+  >(
+    canViewAllGrades || isMultiGradeTeacher
+      ? 'Todos'
+      : availableGradosForUser[0] ?? '1er Grado'
+  );
 
   // Teacher profile editor drawer/panel
   const [teacherNameInput, setTeacherNameInput] = useState(session.displayName);
@@ -6589,6 +6600,40 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
           onSaveInstrumento={onSaveInstrumentoEvaluacion}
           onDeleteInstrumento={onDeleteInstrumentoEvaluacion}
         />
+      ) : activeSection === 'todas_boletas' ? (
+        <TodasLasBoletasView
+          session={session}
+          plantel={plantel}
+          maestras={maestras}
+          estudiantes={roleAccessibleStudents}
+          boletas={boletas}
+          activeTemplate={activeTemplate}
+          extraIndicadoresBanco={extraIndicadoresBanco}
+          extraEvaluaciones={extraEvaluaciones}
+          indicadoresOrdenPorGrado={indicadoresOrdenPorGrado}
+          indicadoresOrdenPorEstudiante={indicadoresOrdenPorEstudiante}
+          availableGrados={availableGradosForUser}
+          canFilterAcrossGrades={canViewAllGrades || isMultiGradeTeacher}
+          gradeFilter={gradeFilter}
+          onChangeGradeFilter={(next) => setGradeFilter(next)}
+          searchQuery={searchQuery}
+          onChangeSearchQuery={setSearchQuery}
+          onEditStudentBoleta={(id) => {
+            setSelectedStudentId(id);
+            setMobilePane('boleta');
+          }}
+          onOpenVerificarEvaluacion={(g) => {
+            setVerifyEvalInitialGrado(
+              g === 'Todos' && (canViewAllGrades || isMultiGradeTeacher)
+                ? 'Todos'
+                : g !== 'Todos' && availableGradosForUser.includes(g)
+                  ? g
+                  : availableGradosForUser[0] ?? '1er Grado'
+            );
+            setVerifyEvalOpen(true);
+          }}
+          onOpenBatchDownloadModal={openBatchDownloadModal}
+        />
       ) : (
         /* Sección principal: Barra rápida de Fecha de entrega general + Lista + Boleta + Vista previa */
         <div className="flex-1 flex flex-col min-h-0 overflow-hidden">
@@ -6819,6 +6864,30 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
                     ? 'Descargar por grado / todas'
                     : `Descargar todas (${roleAccessibleStudents.length})`}
                 </span>
+              </button>
+
+              <button
+                type="button"
+                disabled={roleAccessibleStudents.length === 0}
+                onClick={() => {
+                  const fallbackGrado: 'Todos' | GradoEscolar =
+                    gradeFilter === 'Todos' &&
+                    (canViewAllGrades || isMultiGradeTeacher)
+                      ? 'Todos'
+                      : gradeFilter !== 'Todos' &&
+                          availableGradosForUser.includes(gradeFilter)
+                        ? gradeFilter
+                        : selectedStudent?.grado &&
+                            availableGradosForUser.includes(selectedStudent.grado)
+                          ? selectedStudent.grado
+                          : availableGradosForUser[0] ?? '1er Grado';
+                  setVerifyEvalInitialGrado(fallbackGrado);
+                  setVerifyEvalOpen(true);
+                }}
+                className="w-full flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded-md disabled:opacity-45 cursor-pointer transition-colors"
+              >
+                <ClipboardCheck className="w-3.5 h-3.5 shrink-0" />
+                <span>Verificar evaluación</span>
               </button>
             </div>
 
@@ -7608,6 +7677,25 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
                             >
                               <ListChecks className="w-3.5 h-3.5" />
                               <span>Indicadores del grado</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setVerifyEvalInitialGrado(
+                                  isAdmin && gradeFilter === 'Todos'
+                                    ? 'Todos'
+                                    : availableGradosForUser.includes(
+                                          selectedStudent.grado
+                                        )
+                                      ? selectedStudent.grado
+                                      : availableGradosForUser[0] ?? '1er Grado'
+                                );
+                                setVerifyEvalOpen(true);
+                              }}
+                              className="flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded-md whitespace-nowrap cursor-pointer"
+                            >
+                              <ClipboardCheck className="w-3.5 h-3.5" />
+                              <span>Verificar evaluación</span>
                             </button>
                           </div>
                         </div>
@@ -9550,6 +9638,42 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
           </div>
         </div>
       )}
+
+      <VerificarEvaluacionModal
+        isOpen={verifyEvalOpen}
+        onClose={() => setVerifyEvalOpen(false)}
+        mode="boleta"
+        sessionRole={session.role}
+        availableGrados={availableGradosForUser}
+        initialGrado={verifyEvalInitialGrado}
+        estudiantes={roleAccessibleStudents}
+        boletas={boletas}
+        extraIndicadoresBanco={extraIndicadoresBanco}
+        extraEvaluaciones={extraEvaluaciones}
+        indicadoresOrdenPorGrado={indicadoresOrdenPorGrado}
+        indicadoresOrdenPorEstudiante={indicadoresOrdenPorEstudiante}
+        onSelectStudent={(est) => {
+          if (
+            (canViewAllGrades || isMultiGradeTeacher) &&
+            gradeFilter !== 'Todos' &&
+            gradeFilter !== est.grado
+          ) {
+            setGradeFilter(est.grado);
+          }
+          if (
+            searchQuery.trim() &&
+            !matchesStudentGlobalSearch(
+              est,
+              boletaByStudentId.get(est.id),
+              searchQuery
+            )
+          ) {
+            setSearchQuery('');
+          }
+          setSelectedStudentId(est.id);
+          setMobilePane('boleta');
+        }}
+      />
     </div>
   );
 };

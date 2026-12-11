@@ -184,13 +184,29 @@ export const CHANGELOG_ENTRIES: ChangelogEntry[] = [
     stageNumber: '10',
     order: 10,
     title: 'Versionado en el pie de página y mensajes genéricos de acceso',
-    periodLabel: 'Versión actual',
+    periodLabel: 'Seguridad y versión',
     category: 'Perfiles y Seguridad',
     summary:
       'Visibilidad permanente de la versión vigente junto a la firma del desarrollador y protección ante enumeración de cuentas en el inicio de sesión.',
     highlights: [
       'Visualización de la versión actual de la aplicación junto a «by lizardi» en el pie de página general y en la pantalla de acceso, sincronizada con el Changelog.',
       'Unificación del mensaje de error en el inicio de sesión: al ingresar una credencial inválida o sin acceso, la aplicación indica únicamente que es errónea sin revelar el tipo de perfil ni detalles internos de la cuenta.',
+    ],
+  },
+  {
+    id: 'stage-11',
+    version: 'v0.11',
+    stageNumber: '11',
+    order: 11,
+    title: 'Verificación de evaluación por grado y vista «Todas las boletas»',
+    periodLabel: 'Versión actual',
+    category: 'Indicadores',
+    summary:
+      'Control completo del progreso evaluativo por grado en todos los perfiles y galería general previsualizada de las boletas.',
+    highlights: [
+      'Nuevo botón «Verificar evaluación» disponible para Administrador, Supervisor, Maestras y profesores de áreas Extraacadémicas, mostrando en todo el grado qué estudiantes están completamente evaluados y cuáles tienen indicadores pendientes.',
+      'Detalle interactivo de los indicadores faltantes por estudiante con acceso directo para ir a evaluar de inmediato.',
+      'Nueva pestaña «Todas las boletas» en el menú lateral con vista previa simultánea de las boletas en grilla, filtros por grado, búsqueda, estado evaluativo, detección de desborde de hoja y descarga directa en PDF.',
     ],
   },
 ];

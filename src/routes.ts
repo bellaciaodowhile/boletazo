@@ -14,6 +14,7 @@ export const APP_ROUTES = {
   boletas: '/boletas',
   boletasEncabezado: '/boletas/encabezado',
   boletasMiPerfil: '/boletas/mi-perfil',
+  todasBoletas: '/todas-las-boletas',
   indicadores: '/indicadores',
   perfiles: '/perfiles',
   directoraMaestras: '/directora-maestras',
@@ -85,6 +86,7 @@ export type ParsedRoute =
       showHeaderPanel: boolean;
       showTeacherProfilePanel: boolean;
     }
+  | { kind: 'todas_boletas' }
   | {
       kind: 'indicadores';
       grado: GradoEscolar | null;
@@ -172,6 +174,10 @@ export function parseAppRoute(pathname: string): ParsedRoute {
       showHeaderPanel: false,
       showTeacherProfilePanel: false,
     };
+  }
+
+  if (cleaned === APP_ROUTES.todasBoletas) {
+    return { kind: 'todas_boletas' };
   }
 
   if (cleaned === APP_ROUTES.indicadores) {
@@ -282,6 +288,8 @@ export function getRouteForWorkspace(
       return APP_ROUTES.importarPdfs;
     case 'instrumentos_beta':
       return APP_ROUTES.instrumentos;
+    case 'todas_boletas':
+      return APP_ROUTES.todasBoletas;
     case 'boletas':
     default:
       return APP_ROUTES.boletas;
@@ -391,6 +399,8 @@ export function getRouteDocumentTitle(
       if (parsed.showTeacherProfilePanel) return 'Mis datos — Boletazo';
       if (parsed.gradeFilter) return `Boletas ${parsed.gradeFilter} — Boletazo`;
       return 'Estudiantes y Boletas — Boletazo';
+    case 'todas_boletas':
+      return 'Todas las boletas — Boletazo';
     case 'indicadores':
       return parsed.grado
         ? `Indicadores ${parsed.grado} — Boletazo`
