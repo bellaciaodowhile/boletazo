@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowDown,
@@ -40,6 +40,7 @@ import {
   downloadInstrumentoHorizontalPdf,
   groupCriteriosByAspecto,
 } from '../utils/instrumentoPdfRenderer';
+import type { UnsavedModuleChanges } from './UnsavedNavigationModal';
 
 interface AdminInstrumentosBetaViewProps {
   plantel: ConfiguracionPlantel;
@@ -54,6 +55,8 @@ interface AdminInstrumentosBetaViewProps {
   onDeleteInstrumento: (
     id: string
   ) => Promise<{ ok: boolean; missingTable?: boolean; error?: string }>;
+  onReportUnsavedChanges?: (state: UnsavedModuleChanges | null) => void;
+  onGuardUnsavedAction?: (targetLabel: string, onProceed: () => void) => void;
 }
 
 const TIPOS_INSTRUMENTO: TipoInstrumentoEvaluacion[] = [
@@ -208,6 +211,8 @@ export const AdminInstrumentosBetaView: React.FC<
   supabaseReady = false,
   onSaveInstrumento,
   onDeleteInstrumento,
+  onReportUnsavedChanges,
+  onGuardUnsavedAction,
 }) => {
   const [activeGrado, setActiveGrado] = useState<GradoEscolar>('1er Grado');
   const [layoutMode, setLayoutMode] = useState<'horizontal' | 'split'>(
@@ -319,24 +324,77 @@ export const AdminInstrumentosBetaView: React.FC<
     }
   }, [gradeInstrumentos, draft, selectedInstrumentoId]);
 
-  const selectInstrumento = (inst: InstrumentoEvaluacion) => {
-    setSelectedInstrumentoId(inst.id);
-    setDraft(structuredClone(inst));
+  const discardLocalUnsavedRef = useRef<() => void>(() => {});
+  discardLocalUnsavedRef.current = () => {
     setIsDirty(false);
-    setSaveFeedback(null);
+    setNewCritDesc('');
+  };
+
+  const unsavedReport = useMemo<UnsavedModuleChanges | null>(() => {
+    const items: string[] = [];
+    if (isDirty && draft) {
+      items.push(
+        `Instrumento «${draft.titulo.trim() || 'Sin título'}» (${draft.grado}) con cambios sin guardar en BD`
+      );
+    }
+    const cleanCrit = newCritDesc.trim();
+    if (cleanCrit) {
+      const preview =
+        cleanCrit.length > 65 ? `${cleanCrit.slice(0, 65)}...` : cleanCrit;
+      items.push(`Criterio escrito sin agregar («${preview}»)`);
+    }
+    if (items.length === 0) return null;
+    return {
+      moduleLabel: 'Instrumentos (Beta)',
+      items,
+      onDiscard: () => discardLocalUnsavedRef.current(),
+    };
+  }, [isDirty, draft, newCritDesc]);
+
+  useEffect(() => {
+    onReportUnsavedChanges?.(unsavedReport);
+  }, [onReportUnsavedChanges, unsavedReport]);
+
+  useEffect(() => {
+    return () => {
+      onReportUnsavedChanges?.(null);
+    };
+  }, [onReportUnsavedChanges]);
+
+  const runWithLocalGuard = useCallback(
+    (targetLabel: string, proceed: () => void) => {
+      if (onGuardUnsavedAction) {
+        onGuardUnsavedAction(targetLabel, proceed);
+      } else {
+        proceed();
+      }
+    },
+    [onGuardUnsavedAction]
+  );
+
+  const selectInstrumento = (inst: InstrumentoEvaluacion) => {
+    if (selectedInstrumentoId === inst.id) return;
+    runWithLocalGuard(`Instrumento «${inst.titulo}»`, () => {
+      setSelectedInstrumentoId(inst.id);
+      setDraft(structuredClone(inst));
+      setIsDirty(false);
+      setSaveFeedback(null);
+    });
   };
 
   const handleCreateNewInstrumento = (importFromBank = false) => {
-    const bank = importFromBank ? gradeIndicatorsBank[activeGrado] : undefined;
-    const fresh = createEmptyInstrumento(
-      activeGrado,
-      plantel.anioEscolar,
-      bank
-    );
-    setSelectedInstrumentoId(fresh.id);
-    setDraft(fresh);
-    setIsDirty(true);
-    setSaveFeedback(null);
+    runWithLocalGuard('Nuevo instrumento', () => {
+      const bank = importFromBank ? gradeIndicatorsBank[activeGrado] : undefined;
+      const fresh = createEmptyInstrumento(
+        activeGrado,
+        plantel.anioEscolar,
+        bank
+      );
+      setSelectedInstrumentoId(fresh.id);
+      setDraft(fresh);
+      setIsDirty(true);
+      setSaveFeedback(null);
+    });
   };
 
   const updateDraft = (
@@ -1179,7 +1237,10 @@ export const AdminInstrumentosBetaView: React.FC<
                 <button
                   key={g}
                   type="button"
-                  onClick={() => setActiveGrado(g)}
+                  onClick={() => {
+                    if (g === activeGrado) return;
+                    runWithLocalGuard(g, () => setActiveGrado(g));
+                  }}
                   className={`px-2.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer tabular-nums ${
                     selected
                       ? 'bg-white text-blue-900 font-semibold shadow-2xs'

@@ -9,6 +9,7 @@ import {
   UserSession,
   compareEstudiantesByGradoAndName,
   getSessionGrados,
+  hasAdminAccess,
   hasSessionGradeAccess,
   matchesStudentGlobalSearch,
 } from '../types/school';
@@ -32,7 +33,7 @@ export const GlobalStudentSearch: React.FC<GlobalStudentSearchProps> = ({
   onSelectStudent,
   compactMobile = false,
 }) => {
-  const isAdmin = session.role === 'admin';
+  const isAdmin = hasAdminAccess(session) || session.role === 'supervisor';
   const isExtra = session.role === 'extraacademica';
   const sessionGrados = useMemo(() => getSessionGrados(session), [session]);
   const isMultiGrade = isAdmin || isExtra || sessionGrados.length > 1;

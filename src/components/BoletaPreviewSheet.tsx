@@ -55,9 +55,14 @@ export const BoletaPreviewSheet: React.FC<BoletaPreviewSheetProps> = ({
   const wrapperRef = useRef<HTMLDivElement | null>(null);
   const sheetRef = useRef<HTMLDivElement | null>(null);
   const dynamicTableRef = useRef<HTMLDivElement | null>(null);
+  const onOverflowChangeRef = useRef(onOverflowChange);
+  onOverflowChangeRef.current = onOverflowChange;
   const [containerWidth, setContainerWidth] = useState<number>(0);
   const [dynamicTableHeightPx, setDynamicTableHeightPx] = useState<number>(0);
   const [measuredBottomPx, setMeasuredBottomPx] = useState<number>(0);
+
+  const safeElements = Array.isArray(template?.elements) ? template.elements : [];
+  const safeIndicadores = Array.isArray(boleta?.indicadores) ? boleta.indicadores : [];
 
   useEffect(() => {
     const node = wrapperRef.current;
@@ -80,7 +85,7 @@ export const BoletaPreviewSheet: React.FC<BoletaPreviewSheetProps> = ({
     const obs = new ResizeObserver(updateHeight);
     obs.observe(tableNode);
     return () => obs.disconnect();
-  }, [boleta.indicadores, boleta.recomendaciones, template, zoom, containerWidth]);
+  }, [safeIndicadores, boleta?.recomendaciones, template, zoom, containerWidth]);
 
   const { widthMm, heightMm } = getPageDimensionsMm(template.page);
   const baseWidthPx = mmToPx(widthMm, 1);
@@ -88,12 +93,18 @@ export const BoletaPreviewSheet: React.FC<BoletaPreviewSheetProps> = ({
     containerWidth > 40 ? Math.min(zoom, (containerWidth - 4) / baseWidthPx) : zoom;
   const paperWidthPx = mmToPx(widthMm, effectiveZoom);
   const paperHeightPx = mmToPx(heightMm, effectiveZoom);
-  const pageBottomLimitMm = heightMm - Math.max(10, template.page.margins.bottom);
+  const bottomMarginMm = Number.isFinite(template?.page?.margins?.bottom)
+    ? template.page.margins.bottom
+    : 12;
+  const pageBottomLimitMm = heightMm - Math.max(10, bottomMarginMm);
   const pageBottomLimitPx = mmToPx(pageBottomLimitMm, effectiveZoom);
-  const sampleMap = buildBoletaSampleMap(plantel, estudiante, boleta);
+  const sampleMap = buildBoletaSampleMap(plantel, estudiante, {
+    ...boleta,
+    indicadores: safeIndicadores,
+  });
 
   // Calculate dynamic Y shift for elements placed below an expanding dynamic table
-  const dynTable = template.elements.find(
+  const dynTable = safeElements.find(
     (e) => e.type === 'table' && e.dynamicRowsKey === 'indicadores'
   ) as TableElement | undefined;
   const dynTableBodyBottomMm = dynTable
@@ -101,7 +112,7 @@ export const BoletaPreviewSheet: React.FC<BoletaPreviewSheetProps> = ({
     : Infinity;
   const dynTableThresholdMm = dynTable ? dynTableBodyBottomMm - 2 : Infinity;
   const belowTableElements = dynTable
-    ? template.elements.filter(
+    ? safeElements.filter(
         (e) => e.id !== dynTable.id && e.yMm >= dynTableThresholdMm
       )
     : [];
@@ -127,7 +138,7 @@ export const BoletaPreviewSheet: React.FC<BoletaPreviewSheetProps> = ({
   }
 
   let estimatedMaxBottomPx = 0;
-  for (const el of template.elements) {
+  for (const el of safeElements) {
     const isDyn = Boolean(dynTable) && el.id === dynTable?.id;
     const isBelowDyn =
       Boolean(dynTable) && el.id !== dynTable?.id && el.yMm >= dynTableThresholdMm;
@@ -151,13 +162,13 @@ export const BoletaPreviewSheet: React.FC<BoletaPreviewSheetProps> = ({
     });
     setMeasuredBottomPx(maxBottom);
   }, [
-    boleta.indicadores,
-    boleta.recomendaciones,
-    boleta.proyectoAprendizaje,
-    boleta.docenteNombre,
-    boleta.fechaEntrega,
-    estudiante.nombres,
-    estudiante.apellidos,
+    safeIndicadores,
+    boleta?.recomendaciones,
+    boleta?.proyectoAprendizaje,
+    boleta?.docenteNombre,
+    boleta?.fechaEntrega,
+    estudiante?.nombres,
+    estudiante?.apellidos,
     template,
     effectiveZoom,
     dynamicTableHeightPx,
@@ -174,13 +185,13 @@ export const BoletaPreviewSheet: React.FC<BoletaPreviewSheetProps> = ({
     : 0;
 
   useEffect(() => {
-    onOverflowChange?.({
+    onOverflowChangeRef.current?.({
       isOverflowing,
       excessMm,
       contentBottomMm,
       pageLimitMm: roundMm(pageBottomLimitMm),
     });
-  }, [isOverflowing, excessMm, contentBottomMm, pageBottomLimitMm, onOverflowChange]);
+  }, [isOverflowing, excessMm, contentBottomMm, pageBottomLimitMm]);
 
   const requiredSheetHeightPx = isOverflowing
     ? Math.max(paperHeightPx, effectiveBottomPx + mmToPx(10, effectiveZoom))
@@ -228,7 +239,7 @@ export const BoletaPreviewSheet: React.FC<BoletaPreviewSheetProps> = ({
         }`}
         style={{ width: paperWidthPx, height: requiredSheetHeightPx }}
       >
-        {template.elements.map((el) => {
+        {safeElements.map((el) => {
           const isBelowDynamicTable =
             Boolean(dynTable) && el.id !== dynTable?.id && el.yMm >= dynTableThresholdMm;
           const left = mmToPx(el.xMm, effectiveZoom);
@@ -353,52 +364,55 @@ export const BoletaPreviewSheet: React.FC<BoletaPreviewSheetProps> = ({
                 : 0;
             const padPx = mmToPx(tbl.cellPaddingMm, effectiveZoom);
             const totalW = getTableTotalWidthMm(tbl);
-            const isDynamic = tbl.dynamicRowsKey === 'indicadores' && tbl.cells.length >= 2;
+            const tblCells = Array.isArray(tbl.cells) ? tbl.cells : [];
+            const isDynamic = tbl.dynamicRowsKey === 'indicadores' && tblCells.length >= 2;
             const isLiteralMatrix = tbl.dynamicMode === 'literal_matrix';
 
-            let rowsToRender = tbl.cells.map((row, rIdx) => ({
+            let rowsToRender = tblCells.map((row, rIdx) => ({
               sourceRowIndex: rIdx,
-              rowHeightMm: tbl.rowHeightsMm[rIdx] ?? 10,
+              rowHeightMm: tbl.rowHeightsMm?.[rIdx] ?? 10,
               isHeader: rIdx === 0,
-              cells: row.map((cell) => ({
+              cells: (Array.isArray(row) ? row : []).map((cell) => ({
                 ...cell,
-                renderedText: interpolateSampleText(cell.content, sampleMap, true),
+                renderedText: interpolateSampleText(cell.content ?? '', sampleMap, true),
                 markVineta: undefined as IndicadorVineta | undefined,
               })),
             }));
 
-            if (isDynamic) {
+            if (isDynamic && rowsToRender[0] && Array.isArray(tblCells[1])) {
               const headerRow = rowsToRender[0];
-              const templateRow = tbl.cells[1];
-              const templateRowH = tbl.rowHeightsMm[1] ?? 9;
+              const templateRow = tblCells[1];
+              const templateRowH = tbl.rowHeightsMm?.[1] ?? 9;
 
-              const dynamicRows = boleta.indicadores.map((ind, idx) => ({
+              const dynamicRows = safeIndicadores.map((ind, idx) => ({
                 sourceRowIndex: 1,
                 rowHeightMm: templateRowH,
                 isHeader: false,
                 cells: templateRow.map((cell, cIdx) => {
                   let text = '';
                   let markVineta: IndicadorVineta | undefined;
-                  const resolvedVineta = normalizeIndicadorVineta(ind.vineta);
+                  const resolvedVineta = normalizeIndicadorVineta(ind?.vineta);
+                  const safeDesc = String(ind?.descripcion ?? '').replace(/[\r\n]+/g, ' ').trim();
+                  const safeArea = String(ind?.area ?? '');
 
                   if (isLiteralMatrix) {
-                    if (cIdx === 0) text = ind.descripcion.replace(/[\r\n]+/g, ' ').trim();
+                    if (cIdx === 0) text = safeDesc;
                     else if (cIdx === 1) {
-                      if (ind.nivel === 'Iniciado') markVineta = resolvedVineta;
+                      if (ind?.nivel === 'Iniciado') markVineta = resolvedVineta;
                     } else if (cIdx === 2) {
-                      if (ind.nivel === 'En proceso') markVineta = resolvedVineta;
+                      if (ind?.nivel === 'En proceso') markVineta = resolvedVineta;
                     } else if (cIdx === 3) {
-                      if (ind.nivel === 'Alcanzado') markVineta = resolvedVineta;
+                      if (ind?.nivel === 'Alcanzado') markVineta = resolvedVineta;
                     } else if (cIdx === 4) {
-                      if (ind.nivel === 'Destacado') markVineta = resolvedVineta;
+                      if (ind?.nivel === 'Destacado') markVineta = resolvedVineta;
                     } else {
-                      text = interpolateSampleText(cell.content, sampleMap, true);
+                      text = interpolateSampleText(cell.content ?? '', sampleMap, true);
                     }
                   } else {
-                    if (cIdx === 0) text = ind.area;
-                    else if (cIdx === 1) text = ind.descripcion.replace(/[\r\n]+/g, ' ').trim();
-                    else if (cIdx === 2) text = ind.nivel || '—';
-                    else text = interpolateSampleText(cell.content, sampleMap, true);
+                    if (cIdx === 0) text = safeArea;
+                    else if (cIdx === 1) text = safeDesc;
+                    else if (cIdx === 2) text = ind?.nivel || '—';
+                    else text = interpolateSampleText(cell.content ?? '', sampleMap, true);
                   }
 
                   return {

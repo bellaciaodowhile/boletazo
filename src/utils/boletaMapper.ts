@@ -13,8 +13,8 @@ import {
   normalizeIndicadorVineta,
 } from '../types/school';
 
-const cleanSingleLine = (text: string): string =>
-  text.replace(/[\r\n]+/g, ' ').trim();
+const cleanSingleLine = (text?: string): string =>
+  (text ?? '').replace(/[\r\n]+/g, ' ').trim();
 
 export interface UnifiedGradeIndicatorItem {
   kind: 'grade' | 'extra';
@@ -55,7 +55,7 @@ export function buildUnifiedGradeIndicators(
   extraIndicadoresBanco?: ExtraacademicaIndicadoresBanco,
   customOrderIds?: string[]
 ): UnifiedGradeIndicatorItem[] {
-  const gradeItems: UnifiedGradeIndicatorItem[] = gradeIndicators.map(
+  const gradeItems: UnifiedGradeIndicatorItem[] = (Array.isArray(gradeIndicators) ? gradeIndicators : []).map(
     (indicator) => ({
       kind: 'grade',
       indicator,
@@ -102,7 +102,7 @@ export function getExtraacademicaIndicadoresForStudent(
       result.push({
         id: ind.id,
         area: ind.area?.trim() || materia,
-        descripcion: ind.descripcion,
+        descripcion: ind.descripcion ?? '',
         nivel: studentEvals[ind.id] ?? '',
         vineta: normalizeIndicadorVineta(ind.vineta),
       });
@@ -136,18 +136,19 @@ export function buildBoletaWithExtraacademica(
   indicadoresOrdenPorGrado?: Partial<Record<GradoEscolar, string[]>>,
   indicadoresOrdenPorEstudiante?: Record<string, string[]>
 ): BoletaInforme {
+  const safeIndicadores = Array.isArray(boleta?.indicadores) ? boleta.indicadores : [];
   const extraList = getExtraacademicaIndicadoresForStudent(
     boleta.estudianteId,
     boleta.grado,
     extraIndicadoresBanco,
     extraEvaluaciones
   );
-  const existingIds = new Set(boleta.indicadores.map((i) => i.id));
+  const existingIds = new Set(safeIndicadores.map((i) => i.id));
   const uniqueExtra = extraList.filter((i) => !existingIds.has(i.id));
   const merged =
     uniqueExtra.length > 0
-      ? [...boleta.indicadores, ...uniqueExtra]
-      : boleta.indicadores;
+      ? [...safeIndicadores, ...uniqueExtra]
+      : safeIndicadores;
   const customOrderIds = getEffectiveIndicatorOrderIds(
     boleta.grado,
     boleta.estudianteId,
@@ -169,12 +170,13 @@ export function buildBoletaSampleMap(
   estudiante: Estudiante,
   boleta: BoletaInforme
 ): Record<string, string> {
-  const ind1 = boleta.indicadores[0];
-  const ind2 = boleta.indicadores[1];
-  const ind3 = boleta.indicadores[2];
-  const ind4 = boleta.indicadores[3];
+  const safeIndicadores = Array.isArray(boleta?.indicadores) ? boleta.indicadores : [];
+  const ind1 = safeIndicadores[0];
+  const ind2 = safeIndicadores[1];
+  const ind3 = safeIndicadores[2];
+  const ind4 = safeIndicadores[3];
 
-  const nombreCompleto = `${estudiante.nombres} ${estudiante.apellidos}`.trim();
+  const nombreCompleto = `${estudiante.nombres ?? ''} ${estudiante.apellidos ?? ''}`.trim();
   const cleanSeccion = (estudiante.seccion ?? 'A').replace(/["“”]/g, '').trim() || 'A';
   const directoraCargoFirma = (plantel.cargoDirectora || 'DIRECTORA')
     .trim()
@@ -182,37 +184,37 @@ export function buildBoletaSampleMap(
     .split('')
     .join(' ');
 
-  const indicadoresResumen = boleta.indicadores
-    .map((ind, idx) => `${idx + 1}. [${ind.area}] ${cleanSingleLine(ind.descripcion)} -> ${ind.nivel || 'Pendiente'}`)
+  const indicadoresResumen = safeIndicadores
+    .map((ind, idx) => `${idx + 1}. [${ind?.area ?? ''}] ${cleanSingleLine(ind?.descripcion)} -> ${ind?.nivel || 'Pendiente'}`)
     .join('\n');
 
   const tipoCedula = estudiante.tipoCedula === 'C.I.' ? 'C.I.' : 'C.E.';
   const cedulaEtiqueta = tipoCedula === 'C.I.' ? 'C. I.:' : 'C. E.:';
 
   return {
-    plantel_nombre: plantel.nombrePlantel,
+    plantel_nombre: plantel.nombrePlantel ?? '',
     plantel_codigo: plantel.codigoPlantel ?? 'PD-00130705',
-    anio_escolar: plantel.anioEscolar,
-    directora_nombre: plantel.nombreDirectora,
-    directora_cargo: plantel.cargoDirectora,
+    anio_escolar: plantel.anioEscolar ?? '',
+    directora_nombre: plantel.nombreDirectora ?? '',
+    directora_cargo: plantel.cargoDirectora ?? 'DIRECTORA',
     directora_cargo_firma: directoraCargoFirma,
     docente_cargo_firma: 'M A E S T R A',
     boleta_titulo: cleanSingleLine(boleta.titulo),
-    grado: estudiante.grado,
+    grado: estudiante.grado ?? '1er Grado',
     seccion: cleanSeccion,
     tipo_cedula: tipoCedula,
     cedula_etiqueta: cedulaEtiqueta,
     cedula_escolar: estudiante.cedulaEscolar ?? '',
     sexo: estudiante.sexo ?? '',
     edad: estudiante.edad !== undefined ? String(estudiante.edad) : '',
-    estudiante_nombres: estudiante.nombres,
-    estudiante_apellidos: estudiante.apellidos,
+    estudiante_nombres: estudiante.nombres ?? '',
+    estudiante_apellidos: estudiante.apellidos ?? '',
     estudiante_nombre_completo: nombreCompleto,
-    lugar_nacimiento: estudiante.lugarNacimiento,
-    fecha_nacimiento: estudiante.fechaNacimiento,
-    representante: estudiante.representante,
-    docente_nombre: boleta.docenteNombre,
-    fecha_entrega: boleta.fechaEntrega,
+    lugar_nacimiento: estudiante.lugarNacimiento ?? '',
+    fecha_nacimiento: estudiante.fechaNacimiento ?? '',
+    representante: estudiante.representante ?? '',
+    docente_nombre: boleta.docenteNombre ?? '',
+    fecha_entrega: boleta.fechaEntrega ?? '',
     proyecto_aprendizaje: cleanSingleLine(boleta.proyectoAprendizaje),
     recomendaciones: cleanSingleLine(boleta.recomendaciones),
     indicador_1_area: ind1?.area ?? '',

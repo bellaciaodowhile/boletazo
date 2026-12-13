@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowDown,
@@ -9,6 +9,7 @@ import {
   GripVertical,
   Layers,
   ListChecks,
+  Lock,
   Plus,
   Search,
   Trash2,
@@ -26,8 +27,10 @@ import {
   IndicadorBase,
   IndicadorNivel,
   IndicadorVineta,
+  LAPSO_SHORT_LABELS,
   MateriaExtraacademica,
   NIVELES_INDICADOR,
+  NumeroLapso,
   UserSession,
   WorkspaceSection,
   compareEstudiantesByGradoAndName,
@@ -38,11 +41,14 @@ import {
   normalizeIndicadorVineta,
 } from '../types/school';
 import { AutoGrowTextarea, stripTextareaLineBreaks } from './AutoGrowTextarea';
+import { IndicatorSpellCheckBar } from './IndicatorSpellCheckBar';
+import { IndicatorSupervisorReviewBox } from './IndicatorSupervisorReviewBox';
 import {
   IndicadorVinetaIcon,
   IndicadorVinetaSelector,
 } from './IndicadorVinetaIcon';
 import { VerificarEvaluacionModal } from './VerificarEvaluacionModal';
+import type { UnsavedModuleChanges } from './UnsavedNavigationModal';
 
 interface ExtraacademicaWorkspaceViewProps {
   session: UserSession;
@@ -92,8 +98,19 @@ interface ExtraacademicaWorkspaceViewProps {
     indicadorId: string,
     nivel: IndicadorNivel | ''
   ) => void;
+  activeLapso?: NumeroLapso;
+  isActiveLapsoClosed?: boolean;
+  isReadOnlyLapso?: boolean;
+  onUseExtraCorrectionAsIndicator?: (params: {
+    grado: GradoEscolar;
+    indicatorId: string;
+    materia: MateriaExtraacademica;
+    correctedText: string;
+  }) => Promise<void> | void;
   supabaseSyncError?: string | null;
   onDismissSupabaseSyncError?: () => void;
+  onReportUnsavedChanges?: (state: UnsavedModuleChanges | null) => void;
+  onGuardUnsavedAction?: (targetLabel: string, onProceed: () => void) => void;
 }
 
 const NIVEL_CHECK_STYLES: Record<
@@ -214,8 +231,14 @@ export const ExtraacademicaWorkspaceView: React.FC<
   onAddExtraIndicatorToGrades,
   onUpdateExtraIndicatorAcrossGrades,
   onUpdateExtraEvaluacion,
+  activeLapso = 1,
+  isActiveLapsoClosed = false,
+  isReadOnlyLapso = false,
+  onUseExtraCorrectionAsIndicator,
   supabaseSyncError,
   onDismissSupabaseSyncError,
+  onReportUnsavedChanges,
+  onGuardUnsavedAction,
 }) => {
   const materia: MateriaExtraacademica =
     session.materiaExtraacademica ?? 'Robótica';
@@ -409,6 +432,65 @@ export const ExtraacademicaWorkspaceView: React.FC<
     setNewIndArea(materia);
   }, [materia]);
 
+  const discardUnsavedRef = useRef<() => void>(() => {});
+  discardUnsavedRef.current = () => {
+    setEditingIndDrafts({});
+    setEditIndGradeScopeMap({});
+    setExpandedGradesIndId(null);
+    setNewIndDesc('');
+  };
+
+  const unsavedModuleChanges = useMemo<UnsavedModuleChanges | null>(() => {
+    const items: string[] = [];
+    const currentBank = materiaBank[activeGrado] ?? [];
+    const bankById = new Map(currentBank.map((it) => [it.id, it]));
+    let dirtyEditedCount = 0;
+
+    for (const [id, draft] of Object.entries(editingIndDrafts)) {
+      const saved = bankById.get(id);
+      if (!saved) continue;
+      const isRowDirty =
+        draft.area.trim() !== saved.area.trim() ||
+        stripTextareaLineBreaks(draft.descripcion).trim() !==
+          saved.descripcion.trim() ||
+        draft.vineta !== normalizeIndicadorVineta(saved.vineta) ||
+        !areStudentScopesEqual(draft.estudianteIds, saved.estudianteIds);
+      if (isRowDirty) dirtyEditedCount += 1;
+    }
+
+    if (dirtyEditedCount > 0) {
+      items.push(
+        `${dirtyEditedCount} indicador${dirtyEditedCount === 1 ? '' : 'es'} de ${materia} editado${dirtyEditedCount === 1 ? '' : 's'} sin guardar en ${activeGrado}`
+      );
+    }
+
+    const cleanNewDesc = stripTextareaLineBreaks(newIndDesc).trim();
+    if (cleanNewDesc) {
+      const preview =
+        cleanNewDesc.length > 65
+          ? `${cleanNewDesc.slice(0, 65)}...`
+          : cleanNewDesc;
+      items.push(`Nuevo indicador escrito sin agregar («${preview}»)`);
+    }
+
+    if (items.length === 0) return null;
+    return {
+      moduleLabel: `Indicadores de ${materia}`,
+      items,
+      onDiscard: () => discardUnsavedRef.current(),
+    };
+  }, [materiaBank, activeGrado, editingIndDrafts, newIndDesc, materia]);
+
+  useEffect(() => {
+    onReportUnsavedChanges?.(unsavedModuleChanges);
+  }, [onReportUnsavedChanges, unsavedModuleChanges]);
+
+  useEffect(() => {
+    return () => {
+      onReportUnsavedChanges?.(null);
+    };
+  }, [onReportUnsavedChanges]);
+
   const effectiveAddTargetGrades =
     addIndTargetMode === 'single' ? [activeGrado] : addIndTargetGrades;
   const isSingleGradeAddMode = effectiveAddTargetGrades.length === 1;
@@ -422,6 +504,7 @@ export const ExtraacademicaWorkspaceView: React.FC<
 
   const handleAddBankIndicator = (e: React.FormEvent) => {
     e.preventDefault();
+    if (isReadOnlyLapso) return;
     if (!newIndDesc.trim() || effectiveAddTargetGrades.length === 0) return;
 
     const resolvedSingleStudentId =
@@ -615,6 +698,7 @@ export const ExtraacademicaWorkspaceView: React.FC<
       estudianteIds: string[] | undefined;
     }>
   ) => {
+    if (isReadOnlyLapso) return;
     const draft = editingIndDrafts[item.id];
     const nextArea =
       (overridePatch?.area ?? draft?.area ?? item.area).trim() || materia;
@@ -761,6 +845,8 @@ export const ExtraacademicaWorkspaceView: React.FC<
         area: nextArea,
         descripcion: nextDesc,
         vineta: nextVineta,
+        ...(it.revisionSupervisor ? { revisionSupervisor: it.revisionSupervisor } : {}),
+        ...(it.actualizadoPor ? { actualizadoPor: it.actualizadoPor } : {}),
       };
       if (nextEstudianteIds !== undefined) {
         updated.estudianteIds = nextEstudianteIds;
@@ -817,6 +903,7 @@ export const ExtraacademicaWorkspaceView: React.FC<
   };
 
   const handleMoveIndicator = async (fromIdx: number, toIdx: number) => {
+    if (isReadOnlyLapso) return;
     if (
       fromIdx === toIdx ||
       fromIdx < 0 ||
@@ -837,7 +924,7 @@ export const ExtraacademicaWorkspaceView: React.FC<
   };
 
   const handleApplyVinetaToAll = async (vineta: IndicadorVineta) => {
-    if (activeGradeIndicators.length === 0) return;
+    if (isReadOnlyLapso || activeGradeIndicators.length === 0) return;
     const updated = activeGradeIndicators.map((it) => ({ ...it, vineta }));
     await Promise.resolve(
       onSaveExtraIndicatorsBank(materia, activeGrado, updated)
@@ -848,6 +935,7 @@ export const ExtraacademicaWorkspaceView: React.FC<
 
   const handleQuickAddForStudent = (e: React.FormEvent) => {
     e.preventDefault();
+    if (isReadOnlyLapso) return;
     if (!selectedStudent || !quickDesc.trim() || quickStudentIds.length === 0) {
       return;
     }
@@ -902,7 +990,7 @@ export const ExtraacademicaWorkspaceView: React.FC<
   };
 
   const handleQuickIncludeExistingIndicator = async (ind: IndicadorBase) => {
-    if (!selectedStudent) return;
+    if (isReadOnlyLapso || !selectedStudent) return;
     if (!Array.isArray(ind.estudianteIds)) return;
     const merged = Array.from(
       new Set([...ind.estudianteIds, selectedStudent.id])
@@ -921,7 +1009,7 @@ export const ExtraacademicaWorkspaceView: React.FC<
   };
 
   const handleQuickRemoveFromStudent = async (indId: string) => {
-    if (!selectedStudent) return;
+    if (isReadOnlyLapso || !selectedStudent) return;
     const target = activeGradeIndicators.find((it) => it.id === indId);
     if (!target || !Array.isArray(target.estudianteIds)) return;
     const nextIds = target.estudianteIds.filter(
@@ -1002,9 +1090,16 @@ export const ExtraacademicaWorkspaceView: React.FC<
           </span>
           <select
             value={activeGrado}
-            onChange={(e) =>
-              onChangeRouteGrado(e.target.value as GradoEscolar, activeSection)
-            }
+            onChange={(e) => {
+              const nextGrado = e.target.value as GradoEscolar;
+              if (nextGrado === activeGrado) return;
+              const proceed = () => onChangeRouteGrado(nextGrado, activeSection);
+              if (onGuardUnsavedAction) {
+                onGuardUnsavedAction(nextGrado, proceed);
+              } else {
+                proceed();
+              }
+            }}
             aria-label="Seleccionar grado escolar"
             className="px-2.5 py-1.5 text-xs font-semibold text-slate-900 bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-blue-600 cursor-pointer"
           >
@@ -1020,6 +1115,39 @@ export const ExtraacademicaWorkspaceView: React.FC<
           </select>
         </label>
       </div>
+
+      <div className="bg-slate-50 border-b border-slate-200 px-3 sm:px-5 py-1.5 flex flex-wrap items-center justify-between gap-2 shrink-0">
+        <div className="flex flex-wrap items-center gap-1.5">
+          <span className="text-[11px] font-semibold text-slate-600">
+            Momento escolar activo:
+          </span>
+          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 text-[11px] font-bold rounded-md bg-blue-700 text-white">
+            <span>{LAPSO_SHORT_LABELS[activeLapso]}</span>
+          </span>
+          {isActiveLapsoClosed && (
+            <span className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-semibold text-amber-900 bg-amber-100 border border-amber-200 rounded">
+              <Lock className="w-3 h-3" />
+              <span>Cerrado · Solo lectura</span>
+            </span>
+          )}
+        </div>
+        <button
+          type="button"
+          onClick={() => onChangeSection('lapsos_historial')}
+          className="text-[11px] font-semibold text-blue-700 hover:underline cursor-pointer"
+        >
+          Historial escolar →
+        </button>
+      </div>
+
+      {isReadOnlyLapso && (
+        <div className="bg-amber-50 border-b border-amber-200 px-3 sm:px-5 py-2 flex items-center gap-2 text-xs text-amber-950 shrink-0">
+          <Lock className="w-4 h-4 text-amber-700 shrink-0" />
+          <span>
+            <strong>{LAPSO_SHORT_LABELS[activeLapso]} cerrado (solo lectura):</strong> puedes consultar todos los indicadores, recomendaciones y estimaciones registradas, pero no es posible editar hasta que el Administrador reabra el lapso.
+          </span>
+        </div>
+      )}
 
       {supabaseSyncError && (
         <div className="bg-red-50 border-b border-red-200 px-4 py-2 text-xs text-red-900 flex items-center justify-between gap-3 shrink-0">
@@ -1065,7 +1193,7 @@ export const ExtraacademicaWorkspaceView: React.FC<
             </div>
 
             {/* Formulario para añadir nuevo indicador */}
-            {(() => {
+            {!isReadOnlyLapso && (() => {
               const resolvedSingleStudentId =
                 addIndSingleStudentId && gradeStudentMap.has(addIndSingleStudentId)
                   ? addIndSingleStudentId
@@ -1456,6 +1584,14 @@ export const ExtraacademicaWorkspaceView: React.FC<
                         }
                         className="w-full px-2.5 py-2 text-xs bg-white border border-slate-200 rounded-md focus:outline-none focus:border-blue-600"
                       />
+                      <IndicatorSpellCheckBar
+                        text={newIndDesc}
+                        onApplyText={(next) => {
+                          setNewIndDesc(next);
+                          if (addIndFeedback) setAddIndFeedback(null);
+                        }}
+                        showVerifiedHint
+                      />
                     </label>
                   </div>
 
@@ -1533,13 +1669,16 @@ export const ExtraacademicaWorkspaceView: React.FC<
                     )}
                   </div>
                   <span className="text-[11px] text-slate-500">
-                    {bankScopeFilter === 'all'
-                      ? 'Arrastra desde el icono lateral o usa las flechas para ordenar'
-                      : 'Mostrando filtro por alcance · Vuelve a «Todos» para reordenar'}
+                    {isReadOnlyLapso
+                      ? 'Lapso cerrado en modo solo lectura'
+                      : bankScopeFilter === 'all'
+                        ? 'Arrastra desde el icono lateral o usa las flechas para ordenar'
+                        : 'Mostrando filtro por alcance · Vuelve a «Todos» para reordenar'}
                   </span>
                 </div>
 
-                {activeGradeIndicators.length > 0 &&
+                {!isReadOnlyLapso &&
+                  activeGradeIndicators.length > 0 &&
                   (() => {
                     const firstVineta = normalizeIndicadorVineta(
                       activeGradeIndicators[0]?.vineta
@@ -1642,7 +1781,7 @@ export const ExtraacademicaWorkspaceView: React.FC<
                 </div>
               ) : (
                 (() => {
-                  const canReorder = bankScopeFilter === 'all';
+                  const canReorder = !isReadOnlyLapso && bankScopeFilter === 'all';
                   const visibleItems = activeGradeIndicators
                     .map((item, origIdx) => ({ item, origIdx }))
                     .filter(({ item }) => {
@@ -1804,105 +1943,110 @@ export const ExtraacademicaWorkspaceView: React.FC<
                               </div>
 
                               <div className="flex flex-wrap items-center gap-1.5">
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    if (isGradesExpanded) {
-                                      setExpandedGradesIndId(null);
-                                    } else {
-                                      setExpandedGradesIndId(item.id);
-                                      if (!editIndGradeScopeMap[item.id]) {
-                                        setEditScopeForIndicator(item, () => ({
-                                          mode:
-                                            matchingGrades.length > 1
-                                              ? 'multi'
-                                              : 'single',
-                                          targetGrades:
-                                            matchingGrades.length > 0
-                                              ? matchingGrades
-                                              : [activeGrado],
-                                          createIfMissing: true,
-                                        }));
+                                {!isReadOnlyLapso && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      if (isGradesExpanded) {
+                                        setExpandedGradesIndId(null);
+                                      } else {
+                                        setExpandedGradesIndId(item.id);
+                                        if (!editIndGradeScopeMap[item.id]) {
+                                          setEditScopeForIndicator(item, () => ({
+                                            mode:
+                                              matchingGrades.length > 1
+                                                ? 'multi'
+                                                : 'single',
+                                            targetGrades:
+                                              matchingGrades.length > 0
+                                                ? matchingGrades
+                                                : [activeGrado],
+                                            createIfMissing: true,
+                                          }));
+                                        }
                                       }
-                                    }
-                                  }}
-                                  title="Elegir en qué grados aplicar cambios"
-                                  className={`inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold rounded-md border transition-colors cursor-pointer ${
-                                    isGradesExpanded || isMultiGradeEdit
-                                      ? 'bg-blue-700 text-white border-blue-700'
-                                      : 'bg-white text-blue-800 border-blue-200 hover:bg-blue-50'
-                                  }`}
-                                >
-                                  <Layers className="w-3 h-3" />
-                                  <span>
-                                    {isMultiGradeEdit
-                                      ? `Grados (${selectedEditGrades.length})`
-                                      : matchingGrades.length > 1
-                                        ? `Grados (${matchingGrades.length})`
-                                        : 'Grados'}
-                                  </span>
-                                </button>
-
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setExpandedAssignIndId((prev) =>
-                                      prev === item.id ? null : item.id
-                                    );
-                                    setAssignIndStudentSearch('');
-                                  }}
-                                  className={`inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold rounded-md border transition-colors cursor-pointer ${
-                                    isAssignExpanded
-                                      ? 'bg-indigo-700 text-white border-indigo-700'
-                                      : 'bg-white text-indigo-800 border-indigo-200 hover:bg-indigo-50'
-                                  }`}
-                                >
-                                  <UserCheck className="w-3 h-3" />
-                                  <span>Asignar alumnos</span>
-                                </button>
-
-                                {(isDirty ||
-                                  isSavingThis ||
-                                  (isMultiGradeEdit &&
-                                    missingTargetGrades.length > 0 &&
-                                    editScopeConfig.createIfMissing)) && (
-                                  <>
-                                    <button
-                                      type="button"
-                                      disabled={isSavingThis}
-                                      onClick={() =>
-                                        handleDiscardIndicatorEdit(item.id)
-                                      }
-                                      className="px-2 py-1 text-[11px] font-medium text-slate-600 hover:text-slate-900 bg-white border border-slate-200 hover:bg-slate-50 rounded-md cursor-pointer disabled:opacity-50"
-                                    >
-                                      Cancelar
-                                    </button>
-                                    <button
-                                      type="button"
-                                      disabled={
-                                        isSavingThis ||
-                                        !stripTextareaLineBreaks(currentDesc).trim() ||
-                                        (isMultiGradeEdit &&
-                                          (selectedEditGrades.length === 0 ||
-                                            (existingTargetGrades.length === 0 &&
-                                              !editScopeConfig.createIfMissing)))
-                                      }
-                                      onClick={() =>
-                                        void handleCommitIndicatorEdit(item)
-                                      }
-                                      className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-white bg-green-700 hover:bg-green-800 disabled:opacity-60 rounded-md cursor-pointer"
-                                    >
-                                      <Check className="w-3 h-3" />
-                                      <span>
-                                        {isSavingThis
-                                          ? 'Guardando...'
-                                          : isMultiGradeEdit
-                                            ? `Guardar en ${selectedEditGrades.length} ${selectedEditGrades.length === 1 ? 'grado' : 'grados'}`
-                                            : 'Guardar cambios'}
-                                      </span>
-                                    </button>
-                                  </>
+                                    }}
+                                    title="Elegir en qué grados aplicar cambios"
+                                    className={`inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold rounded-md border transition-colors cursor-pointer ${
+                                      isGradesExpanded || isMultiGradeEdit
+                                        ? 'bg-blue-700 text-white border-blue-700'
+                                        : 'bg-white text-blue-800 border-blue-200 hover:bg-blue-50'
+                                    }`}
+                                  >
+                                    <Layers className="w-3 h-3" />
+                                    <span>
+                                      {isMultiGradeEdit
+                                        ? `Grados (${selectedEditGrades.length})`
+                                        : matchingGrades.length > 1
+                                          ? `Grados (${matchingGrades.length})`
+                                          : 'Grados'}
+                                    </span>
+                                  </button>
                                 )}
+
+                                {!isReadOnlyLapso && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setExpandedAssignIndId((prev) =>
+                                        prev === item.id ? null : item.id
+                                      );
+                                      setAssignIndStudentSearch('');
+                                    }}
+                                    className={`inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold rounded-md border transition-colors cursor-pointer ${
+                                      isAssignExpanded
+                                        ? 'bg-indigo-700 text-white border-indigo-700'
+                                        : 'bg-white text-indigo-800 border-indigo-200 hover:bg-indigo-50'
+                                    }`}
+                                  >
+                                    <UserCheck className="w-3 h-3" />
+                                    <span>Asignar alumnos</span>
+                                  </button>
+                                )}
+
+                                {!isReadOnlyLapso &&
+                                  (isDirty ||
+                                    isSavingThis ||
+                                    (isMultiGradeEdit &&
+                                      missingTargetGrades.length > 0 &&
+                                      editScopeConfig.createIfMissing)) && (
+                                    <>
+                                      <button
+                                        type="button"
+                                        disabled={isSavingThis}
+                                        onClick={() =>
+                                          handleDiscardIndicatorEdit(item.id)
+                                        }
+                                        className="px-2 py-1 text-[11px] font-medium text-slate-600 hover:text-slate-900 bg-white border border-slate-200 hover:bg-slate-50 rounded-md cursor-pointer disabled:opacity-50"
+                                      >
+                                        Cancelar
+                                      </button>
+                                      <button
+                                        type="button"
+                                        disabled={
+                                          isSavingThis ||
+                                          !stripTextareaLineBreaks(currentDesc).trim() ||
+                                          (isMultiGradeEdit &&
+                                            (selectedEditGrades.length === 0 ||
+                                              (existingTargetGrades.length === 0 &&
+                                                !editScopeConfig.createIfMissing)))
+                                        }
+                                        onClick={() =>
+                                          void handleCommitIndicatorEdit(item)
+                                        }
+                                        className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-white bg-green-700 hover:bg-green-800 disabled:opacity-60 rounded-md cursor-pointer"
+                                      >
+                                        <Check className="w-3 h-3" />
+                                        <span>
+                                          {isSavingThis
+                                            ? 'Guardando...'
+                                            : isMultiGradeEdit
+                                              ? `Guardar en ${selectedEditGrades.length} ${selectedEditGrades.length === 1 ? 'grado' : 'grados'}`
+                                              : 'Guardar cambios'}
+                                        </span>
+                                      </button>
+                                    </>
+                                  )}
 
                                 {rowFeedback?.type === 'ok' && !isDirty && (
                                   <span className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-semibold text-emerald-700">
@@ -1948,12 +2092,13 @@ export const ExtraacademicaWorkspaceView: React.FC<
                                 )}
                                 <button
                                   type="button"
+                                  disabled={isReadOnlyLapso}
                                   onClick={() => {
                                     setIndicatorPendingDelete(item);
                                     setDeleteConfirmed(false);
                                   }}
                                   title="Eliminar indicador"
-                                  className="p-1 text-slate-400 hover:text-red-600 cursor-pointer"
+                                  className="p-1 text-slate-400 hover:text-red-600 disabled:opacity-30 cursor-pointer"
                                 >
                                   <Trash2 className="w-3.5 h-3.5" />
                                 </button>
@@ -1967,13 +2112,16 @@ export const ExtraacademicaWorkspaceView: React.FC<
                                 </span>
                                 <input
                                   type="text"
+                                  disabled={isReadOnlyLapso}
                                   value={currentArea}
-                                  onChange={(e) =>
-                                    handleStageIndicatorEdit(item, {
-                                      area: e.target.value,
-                                    })
-                                  }
-                                  className="w-full px-2.5 py-1.5 text-xs font-medium bg-slate-50 border border-slate-200 rounded-md focus:bg-white focus:outline-none focus:border-blue-600"
+                                  onChange={(e) => {
+                                    if (!isReadOnlyLapso) {
+                                      handleStageIndicatorEdit(item, {
+                                        area: e.target.value,
+                                      });
+                                    }
+                                  }}
+                                  className="w-full px-2.5 py-1.5 text-xs font-medium bg-slate-50 border border-slate-200 rounded-md focus:bg-white focus:outline-none focus:border-blue-600 disabled:bg-slate-100 disabled:text-slate-600"
                                 />
                               </label>
                               <label className="sm:col-span-8 space-y-1">
@@ -1982,13 +2130,27 @@ export const ExtraacademicaWorkspaceView: React.FC<
                                 </span>
                                 <AutoGrowTextarea
                                   disallowLineBreaks
+                                  disabled={isReadOnlyLapso}
                                   value={currentDesc}
-                                  onValueChange={(val) =>
-                                    handleStageIndicatorEdit(item, {
-                                      descripcion: val,
-                                    })
-                                  }
-                                  className="w-full px-2.5 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-md focus:bg-white focus:outline-none focus:border-blue-600"
+                                  onValueChange={(val) => {
+                                    if (!isReadOnlyLapso) {
+                                      handleStageIndicatorEdit(item, {
+                                        descripcion: val,
+                                      });
+                                    }
+                                  }}
+                                  className="w-full px-2.5 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-md focus:bg-white focus:outline-none focus:border-blue-600 disabled:bg-slate-100 disabled:text-slate-700"
+                                />
+                                <IndicatorSpellCheckBar
+                                  text={currentDesc}
+                                  disabled={isReadOnlyLapso}
+                                  onApplyText={(next) => {
+                                    if (!isReadOnlyLapso) {
+                                      handleStageIndicatorEdit(item, {
+                                        descripcion: next,
+                                      });
+                                    }
+                                  }}
                                 />
                               </label>
                             </div>
@@ -2489,20 +2651,23 @@ export const ExtraacademicaWorkspaceView: React.FC<
                                 <span className="text-[11px] font-medium text-slate-600">
                                   Viñeta:
                                 </span>
-                                <IndicadorVinetaSelector
-                                  size="sm"
-                                  value={currentVineta}
-                                  onChange={(vineta) => {
-                                    if (isDirty || isMultiGradeEdit || isGradesExpanded) {
-                                      handleStageIndicatorEdit(item, { vineta });
-                                    } else {
-                                      void handleCommitIndicatorEdit(item, {
-                                        vineta,
-                                      });
-                                    }
-                                  }}
-                                  ariaLabel={`Viñeta del indicador ${origIdx + 1}`}
-                                />
+                                <div className={isReadOnlyLapso ? 'pointer-events-none opacity-55' : ''}>
+                                  <IndicadorVinetaSelector
+                                    size="sm"
+                                    value={currentVineta}
+                                    onChange={(vineta) => {
+                                      if (isReadOnlyLapso) return;
+                                      if (isDirty || isMultiGradeEdit || isGradesExpanded) {
+                                        handleStageIndicatorEdit(item, { vineta });
+                                      } else {
+                                        void handleCommitIndicatorEdit(item, {
+                                          vineta,
+                                        });
+                                      }
+                                    }}
+                                    ariaLabel={`Viñeta del indicador ${origIdx + 1}`}
+                                  />
+                                </div>
                               </div>
 
                               {scopeInfo.namesPreview && (
@@ -2517,6 +2682,27 @@ export const ExtraacademicaWorkspaceView: React.FC<
                                 </span>
                               )}
                             </div>
+
+                            {Boolean(item.revisionSupervisor?.recomendacion?.trim()) && (
+                              <IndicatorSupervisorReviewBox
+                                indicatorId={item.id}
+                                indicatorText={item.descripcion}
+                                revision={item.revisionSupervisor}
+                                sessionRole={session.role}
+                                isReadOnly={isReadOnlyLapso}
+                                onUseCorrectionAsIndicator={
+                                  onUseExtraCorrectionAsIndicator
+                                    ? (correctedText) =>
+                                        void onUseExtraCorrectionAsIndicator({
+                                          grado: activeGrado,
+                                          indicatorId: item.id,
+                                          materia,
+                                          correctedText,
+                                        })
+                                    : undefined
+                                }
+                              />
+                            )}
                           </div>
                         );
                       })}
@@ -2681,26 +2867,28 @@ export const ExtraacademicaWorkspaceView: React.FC<
                     </div>
 
                     <div className="flex flex-wrap items-center gap-1.5">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setQuickOpen((prev) => !prev);
-                          if (!quickStudentIds.includes(selectedStudent.id)) {
-                            setQuickStudentIds([selectedStudent.id]);
-                          }
-                          setQuickFeedback(null);
-                        }}
-                        className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md border whitespace-nowrap cursor-pointer transition-colors ${
-                          quickOpen
-                            ? 'bg-indigo-700 text-white border-indigo-700'
-                            : 'text-indigo-800 bg-indigo-50 hover:bg-indigo-100 border-indigo-200'
-                        }`}
-                      >
-                        <Plus className="w-3.5 h-3.5" />
-                        <span>
-                          Agregar indicador solo para {selectedStudent.nombres.split(' ')[0] || 'este alumno'}
-                        </span>
-                      </button>
+                      {!isReadOnlyLapso && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setQuickOpen((prev) => !prev);
+                            if (!quickStudentIds.includes(selectedStudent.id)) {
+                              setQuickStudentIds([selectedStudent.id]);
+                            }
+                            setQuickFeedback(null);
+                          }}
+                          className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md border whitespace-nowrap cursor-pointer transition-colors ${
+                            quickOpen
+                              ? 'bg-indigo-700 text-white border-indigo-700'
+                              : 'text-indigo-800 bg-indigo-50 hover:bg-indigo-100 border-indigo-200'
+                          }`}
+                        >
+                          <Plus className="w-3.5 h-3.5" />
+                          <span>
+                            Agregar indicador solo para {selectedStudent.nombres.split(' ')[0] || 'este alumno'}
+                          </span>
+                        </button>
+                      )}
 
                       <button
                         type="button"
@@ -2719,7 +2907,7 @@ export const ExtraacademicaWorkspaceView: React.FC<
                   </div>
 
                   {/* Formulario rápido para añadir indicador específico */}
-                  {quickOpen && (() => {
+                  {!isReadOnlyLapso && quickOpen && (() => {
                     const firstName =
                       selectedStudent.nombres.split(' ')[0] ||
                       selectedStudent.nombres;
@@ -2836,6 +3024,14 @@ export const ExtraacademicaWorkspaceView: React.FC<
                                   }}
                                   placeholder={`Escribe el indicador de ${materia} para ${firstName}...`}
                                   className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-200 rounded-md focus:outline-none focus:border-indigo-600"
+                                />
+                                <IndicatorSpellCheckBar
+                                  text={quickDesc}
+                                  onApplyText={(next) => {
+                                    setQuickDesc(next);
+                                    if (quickFeedback) setQuickFeedback(null);
+                                  }}
+                                  showVerifiedHint
                                 />
                               </label>
                             </div>
@@ -2995,19 +3191,21 @@ export const ExtraacademicaWorkspaceView: React.FC<
                           Aún no hay indicadores de {materia} asignados a este alumno en {selectedStudent.grado}.
                         </p>
                         <div className="flex flex-wrap items-center justify-center gap-2">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setQuickOpen(true);
-                              setQuickStudentIds([selectedStudent.id]);
-                            }}
-                            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-indigo-700 hover:bg-indigo-800 rounded-md cursor-pointer"
-                          >
-                            <Plus className="w-3.5 h-3.5" />
-                            <span>
-                              Agregar indicador solo para {selectedStudent.nombres.split(' ')[0] || 'este alumno'}
-                            </span>
-                          </button>
+                          {!isReadOnlyLapso && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setQuickOpen(true);
+                                setQuickStudentIds([selectedStudent.id]);
+                              }}
+                              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-indigo-700 hover:bg-indigo-800 rounded-md cursor-pointer"
+                            >
+                              <Plus className="w-3.5 h-3.5" />
+                              <span>
+                                Agregar indicador solo para {selectedStudent.nombres.split(' ')[0] || 'este alumno'}
+                              </span>
+                            </button>
+                          )}
                           <button
                             type="button"
                             onClick={() =>
@@ -3058,7 +3256,7 @@ export const ExtraacademicaWorkspaceView: React.FC<
                                 </div>
 
                                 <div className="flex items-center gap-2">
-                                  {isSpecific && (
+                                  {!isReadOnlyLapso && isSpecific && (
                                     <button
                                       type="button"
                                       onClick={() =>
@@ -3070,7 +3268,7 @@ export const ExtraacademicaWorkspaceView: React.FC<
                                       Quitar
                                     </button>
                                   )}
-                                  {currentNivel && (
+                                  {!isReadOnlyLapso && currentNivel && (
                                     <button
                                       type="button"
                                       onClick={() =>
@@ -3105,7 +3303,9 @@ export const ExtraacademicaWorkspaceView: React.FC<
 
                               <div className="space-y-1.5">
                                 <span className="block text-[11px] font-semibold text-slate-700">
-                                  Marcar estimación:
+                                  {isReadOnlyLapso
+                                    ? 'Estimación registrada (Solo lectura):'
+                                    : 'Marcar estimación:'}
                                 </span>
                                 <div
                                   role="radiogroup"
@@ -3121,14 +3321,17 @@ export const ExtraacademicaWorkspaceView: React.FC<
                                         type="button"
                                         role="radio"
                                         aria-checked={checked}
-                                        onClick={() =>
-                                          onUpdateExtraEvaluacion(
-                                            selectedStudent.id,
-                                            ind.id,
-                                            nivel
-                                          )
-                                        }
-                                        className={`flex items-center gap-2 px-2.5 py-2 sm:py-1.5 text-xs font-medium rounded-lg border transition-all text-left cursor-pointer ${
+                                        disabled={isReadOnlyLapso}
+                                        onClick={() => {
+                                          if (!isReadOnlyLapso) {
+                                            onUpdateExtraEvaluacion(
+                                              selectedStudent.id,
+                                              ind.id,
+                                              nivel
+                                            );
+                                          }
+                                        }}
+                                        className={`flex items-center gap-2 px-2.5 py-2 sm:py-1.5 text-xs font-medium rounded-lg border transition-all text-left disabled:opacity-65 disabled:cursor-not-allowed cursor-pointer ${
                                           checked
                                             ? style.activeButton
                                             : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50 hover:border-slate-300'
@@ -3154,6 +3357,28 @@ export const ExtraacademicaWorkspaceView: React.FC<
                                   })}
                                 </div>
                               </div>
+
+                              {Boolean(ind.revisionSupervisor?.recomendacion?.trim()) && (
+                                <IndicatorSupervisorReviewBox
+                                  indicatorId={ind.id}
+                                  indicatorText={ind.descripcion}
+                                  revision={ind.revisionSupervisor}
+                                  sessionRole={session.role}
+                                  isReadOnly={isReadOnlyLapso}
+                                  onUseCorrectionAsIndicator={
+                                    onUseExtraCorrectionAsIndicator
+                                      ? (correctedText) =>
+                                          void onUseExtraCorrectionAsIndicator({
+                                            grado: selectedStudent.grado,
+                                            indicatorId: ind.id,
+                                            materia,
+                                            correctedText,
+                                          })
+                                      : undefined
+                                  }
+                                  compact
+                                />
+                              )}
                             </div>
                           );
                         })}

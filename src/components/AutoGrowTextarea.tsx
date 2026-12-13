@@ -25,6 +25,8 @@ export const AutoGrowTextarea = React.forwardRef<
       onChange,
       onValueChange,
       onKeyDown,
+      lang = 'es',
+      spellCheck = true,
       ...rest
     },
     forwardedRef
@@ -104,6 +106,8 @@ export const AutoGrowTextarea = React.forwardRef<
         ref={setRefs}
         rows={rows}
         value={normalizedValue}
+        lang={lang}
+        spellCheck={spellCheck}
         onKeyDown={handleKeyDown}
         onChange={handleChange}
         className={`${className} resize-none overflow-hidden`}

@@ -41,6 +41,71 @@ DROP POLICY IF EXISTS "prueba_instrumentos_all" ON public.instrumentos_evaluacio
 CREATE POLICY "prueba_instrumentos_all" ON public.instrumentos_evaluacion
   FOR ALL USING (true) WITH CHECK (true);`;
 
+export const SUPABASE_MIGRATION_LAPSOS_HISTORIAL_SQL = `-- ============================================================================
+-- Migración segura (NO elimina ni altera datos existentes)
+-- Crea únicamente las nuevas tablas para Lapsos (1-3) e Historial por Período Escolar.
+-- ============================================================================
+
+-- 7. Control de períodos escolares y lapsos (1er, 2do y 3er Lapso)
+CREATE TABLE IF NOT EXISTS public.periodos_lapsos (
+  id TEXT PRIMARY KEY DEFAULT 'control_actual',
+  periodo_escolar_actual TEXT NOT NULL DEFAULT '2025-2026',
+  lapso_activo INTEGER NOT NULL DEFAULT 1 CHECK (lapso_activo IN (1, 2, 3)),
+  estados_lapsos JSONB NOT NULL DEFAULT '{}'::jsonb,
+  lapsos_data JSONB NOT NULL DEFAULT '{}'::jsonb,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+-- 8. Boletas separadas por período escolar y lapso (1, 2 o 3)
+CREATE TABLE IF NOT EXISTS public.boletas_lapsos (
+  id TEXT PRIMARY KEY,
+  periodo_escolar TEXT NOT NULL,
+  lapso INTEGER NOT NULL CHECK (lapso IN (1, 2, 3)),
+  estudiante_id TEXT NOT NULL,
+  grado TEXT NOT NULL CHECK (grado IN ('1er Nivel', '2do Nivel', '3er Nivel', '1er Grado', '2do Grado', '3er Grado', '4to Grado', '5to Grado', '6to Grado')),
+  titulo TEXT NOT NULL DEFAULT 'INFORME PEDAGÓGICO – EDUCACIÓN PRIMARIA',
+  docente_nombre TEXT NOT NULL DEFAULT '',
+  fecha_entrega TEXT NOT NULL DEFAULT '',
+  proyecto_aprendizaje TEXT NOT NULL DEFAULT '',
+  indicadores JSONB NOT NULL DEFAULT '[]'::jsonb,
+  recomendaciones TEXT NOT NULL DEFAULT '',
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  UNIQUE (periodo_escolar, lapso, estudiante_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_boletas_lapsos_lookup
+  ON public.boletas_lapsos (periodo_escolar, lapso, grado);
+
+-- 9. Copias de seguridad e historial completo por período escolar
+CREATE TABLE IF NOT EXISTS public.historial_periodos (
+  id TEXT PRIMARY KEY,
+  periodo_escolar TEXT NOT NULL,
+  creado_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  creado_por_nombre TEXT NOT NULL DEFAULT '',
+  creado_por_usuario TEXT NOT NULL DEFAULT '',
+  nota TEXT NOT NULL DEFAULT '',
+  snapshot JSONB NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_historial_periodos_escolar
+  ON public.historial_periodos (periodo_escolar, creado_at DESC);
+
+ALTER TABLE public.periodos_lapsos ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.boletas_lapsos ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.historial_periodos ENABLE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS "prueba_periodos_lapsos_all" ON public.periodos_lapsos;
+CREATE POLICY "prueba_periodos_lapsos_all" ON public.periodos_lapsos
+  FOR ALL USING (true) WITH CHECK (true);
+
+DROP POLICY IF EXISTS "prueba_boletas_lapsos_all" ON public.boletas_lapsos;
+CREATE POLICY "prueba_boletas_lapsos_all" ON public.boletas_lapsos
+  FOR ALL USING (true) WITH CHECK (true);
+
+DROP POLICY IF EXISTS "prueba_historial_periodos_all" ON public.historial_periodos;
+CREATE POLICY "prueba_historial_periodos_all" ON public.historial_periodos
+  FOR ALL USING (true) WITH CHECK (true);`;
+
 export const SUPABASE_SCHEMA_SQL = `-- ============================================================================
 -- Script SQL inicial para Supabase — Gestión de Boletas y Plantillas FPDF
 -- Ejecuta este script en el SQL Editor de tu proyecto Supabase.
@@ -202,6 +267,66 @@ CREATE POLICY "prueba_plantillas_all" ON public.plantillas_fpdf
 
 DROP POLICY IF EXISTS "prueba_instrumentos_all" ON public.instrumentos_evaluacion;
 CREATE POLICY "prueba_instrumentos_all" ON public.instrumentos_evaluacion
+  FOR ALL USING (true) WITH CHECK (true);
+
+-- 7. Control de períodos escolares y lapsos (1er, 2do y 3er Lapso)
+CREATE TABLE IF NOT EXISTS public.periodos_lapsos (
+  id TEXT PRIMARY KEY DEFAULT 'control_actual',
+  periodo_escolar_actual TEXT NOT NULL DEFAULT '2025-2026',
+  lapso_activo INTEGER NOT NULL DEFAULT 1 CHECK (lapso_activo IN (1, 2, 3)),
+  estados_lapsos JSONB NOT NULL DEFAULT '{}'::jsonb,
+  lapsos_data JSONB NOT NULL DEFAULT '{}'::jsonb,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+-- 8. Boletas separadas por período escolar y lapso (1, 2 o 3)
+CREATE TABLE IF NOT EXISTS public.boletas_lapsos (
+  id TEXT PRIMARY KEY,
+  periodo_escolar TEXT NOT NULL,
+  lapso INTEGER NOT NULL CHECK (lapso IN (1, 2, 3)),
+  estudiante_id TEXT NOT NULL,
+  grado TEXT NOT NULL CHECK (grado IN ('1er Nivel', '2do Nivel', '3er Nivel', '1er Grado', '2do Grado', '3er Grado', '4to Grado', '5to Grado', '6to Grado')),
+  titulo TEXT NOT NULL DEFAULT 'INFORME PEDAGÓGICO – EDUCACIÓN PRIMARIA',
+  docente_nombre TEXT NOT NULL DEFAULT '',
+  fecha_entrega TEXT NOT NULL DEFAULT '',
+  proyecto_aprendizaje TEXT NOT NULL DEFAULT '',
+  indicadores JSONB NOT NULL DEFAULT '[]'::jsonb,
+  recomendaciones TEXT NOT NULL DEFAULT '',
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  UNIQUE (periodo_escolar, lapso, estudiante_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_boletas_lapsos_lookup
+  ON public.boletas_lapsos (periodo_escolar, lapso, grado);
+
+-- 9. Copias de seguridad e historial completo por período escolar
+CREATE TABLE IF NOT EXISTS public.historial_periodos (
+  id TEXT PRIMARY KEY,
+  periodo_escolar TEXT NOT NULL,
+  creado_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  creado_por_nombre TEXT NOT NULL DEFAULT '',
+  creado_por_usuario TEXT NOT NULL DEFAULT '',
+  nota TEXT NOT NULL DEFAULT '',
+  snapshot JSONB NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_historial_periodos_escolar
+  ON public.historial_periodos (periodo_escolar, creado_at DESC);
+
+ALTER TABLE public.periodos_lapsos ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.boletas_lapsos ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.historial_periodos ENABLE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS "prueba_periodos_lapsos_all" ON public.periodos_lapsos;
+CREATE POLICY "prueba_periodos_lapsos_all" ON public.periodos_lapsos
+  FOR ALL USING (true) WITH CHECK (true);
+
+DROP POLICY IF EXISTS "prueba_boletas_lapsos_all" ON public.boletas_lapsos;
+CREATE POLICY "prueba_boletas_lapsos_all" ON public.boletas_lapsos
+  FOR ALL USING (true) WITH CHECK (true);
+
+DROP POLICY IF EXISTS "prueba_historial_periodos_all" ON public.historial_periodos;
+CREATE POLICY "prueba_historial_periodos_all" ON public.historial_periodos
   FOR ALL USING (true) WITH CHECK (true);
 
 -- ============================================================================

@@ -1,11 +1,14 @@
 import React from 'react';
-import { ChevronLeft, ChevronRight, LogOut, Menu } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Lock, LogOut, Menu } from 'lucide-react';
 import {
   BoletaInforme,
   Estudiante,
+  NumeroLapso,
   UserSession,
   WorkspaceSection,
+  getLapsoLabel,
   getSessionGrados,
+  hasAdminAccess,
   isInicialNivel,
 } from '../types/school';
 import { GlobalStudentSearch } from './GlobalStudentSearch';
@@ -21,6 +24,8 @@ interface HeaderBarProps {
   onSelectStudentFromGlobalSearch: (student: Estudiante) => void;
   activeTab: WorkspaceTab;
   schoolSection: WorkspaceSection;
+  activeLapso?: NumeroLapso;
+  isActiveLapsoClosed?: boolean;
   desktopSidebarOpen: boolean;
   onToggleDesktopSidebar: () => void;
   onOpenMobileSidebar: () => void;
@@ -36,12 +41,14 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
   onSelectStudentFromGlobalSearch,
   activeTab,
   schoolSection,
+  activeLapso = 1,
+  isActiveLapsoClosed = false,
   desktopSidebarOpen,
   onToggleDesktopSidebar,
   onOpenMobileSidebar,
   onLogout,
 }) => {
-  const isAdmin = session.role === 'admin';
+  const isAdmin = hasAdminAccess(session);
   const isSupervisor = session.role === 'supervisor';
   const isExtra = session.role === 'extraacademica';
   const sessionGrados = getSessionGrados(session);
@@ -60,6 +67,9 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
         : session.grado ?? '';
 
   const currentSectionLabel = (() => {
+    if (activeTab === 'boletas' && schoolSection === 'lapsos_historial') {
+      return isAdmin || isSupervisor ? 'Lapsos e Historial' : 'Historial escolar';
+    }
     if (isExtra) {
       const area = session.materiaExtraacademica ?? 'Extraacadémica';
       return schoolSection === 'extraacademica_indicadores'
@@ -113,6 +123,23 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
 
           <span className="text-[11px] sm:text-xs font-medium text-slate-500 truncate min-w-0 pl-1.5 sm:pl-2 border-l border-slate-200">
             {currentSectionLabel}
+          </span>
+
+          <span
+            title={
+              isActiveLapsoClosed
+                ? `${getLapsoLabel(activeLapso)} cerrado (solo lectura excepto Administrador)`
+                : `${getLapsoLabel(activeLapso)} activo`
+            }
+            className={`hidden sm:inline-flex items-center gap-1 px-2 py-0.5 text-[10px] font-bold rounded border whitespace-nowrap shrink-0 ${
+              isActiveLapsoClosed
+                ? 'bg-amber-50 text-amber-900 border-amber-300'
+                : 'bg-blue-50 text-blue-800 border-blue-200'
+            }`}
+          >
+            {isActiveLapsoClosed && <Lock className="w-2.5 h-2.5 shrink-0" />}
+            <span>{getLapsoLabel(activeLapso)}</span>
+            {isActiveLapsoClosed && <span>· Cerrado</span>}
           </span>
         </div>
 

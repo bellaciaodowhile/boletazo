@@ -1,27 +1,33 @@
 import { createClient, SupabaseClient } from '@supabase/supabase-js';
 import {
+  Administrador,
   AuditoriaActualizaciones,
   BoletaInforme,
   ConfiguracionPlantel,
+  ControlPeriodosLapsos,
   CriterioInstrumento,
   EscalaEstimacionColumna,
   Estudiante,
   ExtraacademicaEvaluacionesMap,
   ExtraacademicaIndicadoresBanco,
   GradoEscolar,
+  HistorialPeriodoEscolar,
   IndicadorBase,
   IndicadorEvaluado,
   InstrumentoEvaluacion,
   Maestra,
+  NumeroLapso,
   ProfesorExtraacademica,
   SchoolDatabaseState,
   SupabaseConnectionConfig,
   Supervisor,
   TipoInstrumentoEvaluacion,
+  compareAdministradores,
   compareEstudiantesByGradoAndName,
   compareMaestrasByGrado,
   compareProfesoresExtraacademica,
   compareSupervisores,
+  createDefaultEstadosLapsos,
   isMateriaExtraacademica,
 } from '../types/school';
 import { TemplateDocument } from '../types/template';
@@ -38,7 +44,10 @@ export const EXTRA_PROFESORES_DOC_ID = 'sys_extraacademica_profesores';
 export const EXTRA_INDICADORES_DOC_ID = 'sys_extraacademica_indicadores';
 export const EXTRA_EVALUACIONES_DOC_ID = 'sys_extraacademica_evaluaciones';
 export const SUPERVISORES_DOC_ID = 'sys_supervisores';
+export const ADMINISTRADORES_DOC_ID = 'sys_administradores';
 export const AUDITORIA_DOC_ID = 'sys_auditoria_actualizaciones';
+export const PERIODOS_LAPSOS_DOC_ID = 'sys_periodos_lapsos';
+export const HISTORIAL_PERIODOS_DOC_ID = 'sys_historial_periodos';
 const LOCAL_SCHOOL_STATE_KEY = 'pliego_fpdf_school_state_v1';
 const LOCAL_SUPABASE_CONFIG_KEY = 'pliego_fpdf_supabase_config_v1';
 
@@ -182,15 +191,45 @@ async function fetchAllRows<T = Record<string, unknown>>(
   return { data: all, error: null };
 }
 
+export interface SupabasePlantillaItem {
+  id: string;
+  nombre: string;
+  esActiva: boolean;
+  updatedAt: string;
+  documento: TemplateDocument;
+}
+
+function parsePlantillaDoc(rawDoc: unknown): TemplateDocument | null {
+  try {
+    const parsed =
+      typeof rawDoc === 'string'
+        ? (JSON.parse(rawDoc) as TemplateDocument)
+        : (rawDoc as TemplateDocument);
+    if (parsed && parsed.page && Array.isArray(parsed.elements)) {
+      return parsed;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 export async function fetchSchoolStateFromSupabase(
   config: SupabaseConnectionConfig,
   fallbackTemplate: TemplateDocument
-): Promise<{ ok: boolean; state?: SchoolDatabaseState; error?: string }> {
+): Promise<{
+  ok: boolean;
+  state?: SchoolDatabaseState;
+  remotePlantillas?: SupabasePlantillaItem[];
+  recoveredLegalTemplate?: boolean;
+  error?: string;
+}> {
   const client = createSupabaseClientInstance(config);
   if (!client) {
     return { ok: false, error: 'Credenciales de Supabase no configuradas.' };
   }
 
+  try {
   const [
     cfgRes,
     maestrasRes,
@@ -204,7 +243,12 @@ export async function fetchSchoolStateFromSupabase(
     extraEvalRes,
     ordenRes,
     supervisoresRes,
+    administradoresRes,
     auditoriaRes,
+    periodosTableRes,
+    periodosSysRes,
+    historialTableRes,
+    historialSysRes,
   ] = await Promise.all([
     client.from('configuracion_plantel').select('*').eq('id', 'plantel_principal').maybeSingle(),
     fetchAllRows((from, to) =>
@@ -227,10 +271,9 @@ export async function fetchSchoolStateFromSupabase(
     client
       .from('plantillas_fpdf')
       .select('*')
-      .eq('es_activa', true)
       .not('id', 'like', 'sys_%')
       .order('updated_at', { ascending: false })
-      .limit(1),
+      .limit(40),
     client
       .from('plantillas_fpdf')
       .select('documento')
@@ -272,7 +315,31 @@ export async function fetchSchoolStateFromSupabase(
     client
       .from('plantillas_fpdf')
       .select('documento')
+      .eq('id', ADMINISTRADORES_DOC_ID)
+      .maybeSingle(),
+    client
+      .from('plantillas_fpdf')
+      .select('documento')
       .eq('id', AUDITORIA_DOC_ID)
+      .maybeSingle(),
+    client
+      .from('periodos_lapsos')
+      .select('*')
+      .eq('id', 'control_actual')
+      .maybeSingle(),
+    client
+      .from('plantillas_fpdf')
+      .select('documento')
+      .eq('id', PERIODOS_LAPSOS_DOC_ID)
+      .maybeSingle(),
+    client
+      .from('historial_periodos')
+      .select('*')
+      .order('creado_at', { ascending: false }),
+    client
+      .from('plantillas_fpdf')
+      .select('documento')
+      .eq('id', HISTORIAL_PERIODOS_DOC_ID)
       .maybeSingle(),
   ]);
 
@@ -297,7 +364,8 @@ export async function fetchSchoolStateFromSupabase(
     !extraIndRes.data &&
     !extraEvalRes.data &&
     !ordenRes.data &&
-    !supervisoresRes.data
+    !supervisoresRes.data &&
+    !administradoresRes.data
   ) {
     return {
       ok: false,
@@ -345,16 +413,17 @@ export async function fetchSchoolStateFromSupabase(
     .sort(compareMaestrasByGrado);
 
   const estudiantes: Estudiante[] = (estRes.data ?? [])
+    .filter((row) => Boolean(row && row.id))
     .map((row) => ({
       id: String(row.id),
-      grado: row.grado as GradoEscolar,
+      grado: (row.grado || '1er Grado') as GradoEscolar,
       tipoCedula: (row.tipo_cedula === 'C.I.' ? 'C.I.' : 'C.E.') as Estudiante['tipoCedula'],
       cedulaEscolar: String(row.cedula_escolar ?? ''),
       seccion: String(row.seccion ?? 'A'),
       sexo: (row.sexo === 'M' || row.sexo === 'F' ? row.sexo : '') as Estudiante['sexo'],
       edad: typeof row.edad === 'number' ? row.edad : undefined,
-      nombres: String(row.nombres),
-      apellidos: String(row.apellidos),
+      nombres: String(row.nombres ?? ''),
+      apellidos: String(row.apellidos ?? ''),
       lugarNacimiento: String(row.lugar_nacimiento ?? ''),
       fechaNacimiento: String(row.fecha_nacimiento ?? ''),
       representante: String(row.representante ?? ''),
@@ -362,7 +431,9 @@ export async function fetchSchoolStateFromSupabase(
     }))
     .sort(compareEstudiantesByGradoAndName);
 
-  const boletas: BoletaInforme[] = (bolRes.data ?? []).map((row) => {
+  const boletas: BoletaInforme[] = (bolRes.data ?? [])
+    .filter((row) => Boolean(row && row.id))
+    .map((row) => {
     let parsedIndicadores: IndicadorEvaluado[] = [];
     if (Array.isArray(row.indicadores)) {
       parsedIndicadores = row.indicadores as IndicadorEvaluado[];
@@ -378,8 +449,8 @@ export async function fetchSchoolStateFromSupabase(
     }
     return {
       id: String(row.id),
-      estudianteId: String(row.estudiante_id),
-      grado: row.grado as GradoEscolar,
+      estudianteId: String(row.estudiante_id ?? ''),
+      grado: (row.grado || '1er Grado') as GradoEscolar,
       titulo: String(row.titulo ?? ''),
       docenteNombre: String(row.docente_nombre ?? ''),
       fechaEntrega: String(row.fecha_entrega ?? ''),
@@ -390,35 +461,52 @@ export async function fetchSchoolStateFromSupabase(
     };
   });
 
-  let activeTplRow = Array.isArray(tplRes.data) ? tplRes.data[0] : tplRes.data;
-  if (!activeTplRow) {
-    const fallbackTplRes = await client
-      .from('plantillas_fpdf')
-      .select('*')
-      .not('id', 'like', 'sys_%')
-      .order('updated_at', { ascending: false })
-      .limit(1);
-    if (!fallbackTplRes.error && Array.isArray(fallbackTplRes.data) && fallbackTplRes.data[0]) {
-      activeTplRow = fallbackTplRes.data[0];
+  const rawPlantillasList = Array.isArray(tplRes.data) ? tplRes.data : [];
+  const remotePlantillas: SupabasePlantillaItem[] = rawPlantillasList
+    .map((row) => {
+      const parsed = parsePlantillaDoc((row as Record<string, unknown>).documento);
+      if (!parsed) return null;
+      return {
+        id: String((row as Record<string, unknown>).id ?? parsed.id ?? ''),
+        nombre: String(
+          (row as Record<string, unknown>).nombre ?? parsed.name ?? 'Plantilla'
+        ),
+        esActiva: Boolean((row as Record<string, unknown>).es_activa),
+        updatedAt: String(
+          (row as Record<string, unknown>).updated_at ?? parsed.updatedAt ?? ''
+        ),
+        documento: {
+          ...parsed,
+          id: String((row as Record<string, unknown>).id ?? parsed.id ?? ''),
+        },
+      };
+    })
+    .filter((item): item is SupabasePlantillaItem => Boolean(item && item.id));
+
+  let activeItem =
+    remotePlantillas.find((r) => r.esActiva) ?? remotePlantillas[0] ?? null;
+  let recoveredLegalTemplate = false;
+
+  // Si la plantilla activa quedó apuntando al modelo A4 predeterminado (p.ej. tras restablecer demo),
+  // pero existe una plantilla tipo Legal/Oficio personalizada en Supabase, recupérala automáticamente.
+  if (
+    activeItem &&
+    activeItem.id === 'tpl_boleta_pedagogica' &&
+    activeItem.documento.page.preset === 'a4'
+  ) {
+    const savedLegalItem = remotePlantillas.find(
+      (r) =>
+        r.id !== 'tpl_boleta_pedagogica' &&
+        r.documento.page.preset === 'oficio'
+    );
+    if (savedLegalItem) {
+      activeItem = savedLegalItem;
+      recoveredLegalTemplate = true;
     }
   }
 
-  let parsedPlantilla: TemplateDocument | null = null;
-  if (activeTplRow?.documento) {
-    try {
-      const rawDoc =
-        typeof activeTplRow.documento === 'string'
-          ? (JSON.parse(activeTplRow.documento) as TemplateDocument)
-          : (activeTplRow.documento as TemplateDocument);
-      if (rawDoc && rawDoc.page && Array.isArray(rawDoc.elements)) {
-        parsedPlantilla = rawDoc;
-      }
-    } catch {
-      parsedPlantilla = null;
-    }
-  }
-
-  const plantillaActiva: TemplateDocument = parsedPlantilla ?? fallbackTemplate;
+  const plantillaActiva: TemplateDocument =
+    activeItem?.documento ?? fallbackTemplate;
 
   let parsedBanco: Partial<Record<GradoEscolar, IndicadorBase[]>> | undefined;
   if (!bancoRes.error && bancoRes.data?.documento) {
@@ -518,6 +606,26 @@ export async function fetchSchoolStateFromSupabase(
     }
   }
 
+  let parsedAdministradores: Administrador[] | undefined;
+  if (!administradoresRes.error && administradoresRes.data?.documento) {
+    const rawAdmList = parseJsonField<unknown>(administradoresRes.data.documento, []);
+    if (Array.isArray(rawAdmList)) {
+      parsedAdministradores = rawAdmList
+        .map((row) => {
+          const obj = (row ?? {}) as Record<string, unknown>;
+          return {
+            id: String(obj.id ?? ''),
+            nombre: String(obj.nombre ?? ''),
+            usuario: normalizeTeacherUsername(String(obj.usuario ?? '')),
+            activa: obj.activa === undefined ? true : Boolean(obj.activa),
+            createdAt: String(obj.createdAt ?? new Date().toISOString()),
+          };
+        })
+        .filter((a) => Boolean(a.id))
+        .sort(compareAdministradores);
+    }
+  }
+
   let parsedAuditoria: AuditoriaActualizaciones | undefined;
   if (!auditoriaRes.error && auditoriaRes.data?.documento) {
     const rawAudit = parseJsonField<unknown>(auditoriaRes.data.documento, null);
@@ -533,13 +641,61 @@ export async function fetchSchoolStateFromSupabase(
         ? undefined
         : undefined;
 
+  let parsedControlLapsos: ControlPeriodosLapsos | undefined;
+  if (!periodosTableRes.error && periodosTableRes.data) {
+    const row = periodosTableRes.data as Record<string, unknown>;
+    const rawEstados = parseJsonField<unknown>(row.estados_lapsos, null);
+    const rawLapsosData = parseJsonField<unknown>(row.lapsos_data, null);
+    const rawLapso = Number(row.lapso_activo);
+    const lapsoActivo: NumeroLapso =
+      rawLapso === 2 ? 2 : rawLapso === 3 ? 3 : 1;
+    parsedControlLapsos = {
+      periodoEscolarActual: String(row.periodo_escolar_actual ?? '2025-2026'),
+      lapsoActivo,
+      estadosLapsos:
+        rawEstados && typeof rawEstados === 'object'
+          ? (rawEstados as ControlPeriodosLapsos['estadosLapsos'])
+          : createDefaultEstadosLapsos(),
+      lapsosData:
+        rawLapsosData && typeof rawLapsosData === 'object'
+          ? (rawLapsosData as ControlPeriodosLapsos['lapsosData'])
+          : {},
+    };
+  } else if (!periodosSysRes.error && periodosSysRes.data?.documento) {
+    const rawCtrl = parseJsonField<unknown>(periodosSysRes.data.documento, null);
+    if (rawCtrl && typeof rawCtrl === 'object' && !Array.isArray(rawCtrl)) {
+      parsedControlLapsos = rawCtrl as ControlPeriodosLapsos;
+    }
+  }
+
+  let parsedHistorialPeriodos: HistorialPeriodoEscolar[] | undefined;
+  if (!historialTableRes.error && Array.isArray(historialTableRes.data)) {
+    parsedHistorialPeriodos = historialTableRes.data
+      .map((row) => {
+        const snap = parseJsonField<HistorialPeriodoEscolar | null>(
+          (row as Record<string, unknown>).snapshot,
+          null
+        );
+        return snap;
+      })
+      .filter((item): item is HistorialPeriodoEscolar => Boolean(item && item.id));
+  } else if (!historialSysRes.error && historialSysRes.data?.documento) {
+    const rawHist = parseJsonField<unknown>(historialSysRes.data.documento, []);
+    if (Array.isArray(rawHist)) {
+      parsedHistorialPeriodos = rawHist as HistorialPeriodoEscolar[];
+    }
+  }
+
   return {
     ok: true,
+    remotePlantillas,
+    recoveredLegalTemplate,
     state: {
       configuracionPlantel,
       maestras,
       profesoresExtraacademica: parsedExtraProfesores,
       supervisores: parsedSupervisores,
+      administradores: parsedAdministradores,
       estudiantes,
       boletas,
       plantillaActiva,
@@ -550,8 +706,19 @@ export async function fetchSchoolStateFromSupabase(
       extraacademicaEvaluaciones: parsedExtraEvaluaciones,
       instrumentosEvaluacion,
       auditoriaActualizaciones: parsedAuditoria,
+      controlPeriodosLapsos: parsedControlLapsos,
+      historialPeriodos: parsedHistorialPeriodos,
     },
   };
+  } catch (err) {
+    return {
+      ok: false,
+      error:
+        err instanceof Error
+          ? err.message
+          : 'Error inesperado al consultar Supabase.',
+    };
+  }
 }
 
 export async function fetchMaestrasFromSupabase(
@@ -674,6 +841,48 @@ export async function fetchSupervisoresFromSupabase(
     .filter((s) => Boolean(s.id))
     .sort(compareSupervisores);
   return { ok: true, supervisores };
+}
+
+export async function fetchAdministradoresFromSupabase(
+  config: SupabaseConnectionConfig
+): Promise<{
+  ok: boolean;
+  administradores?: Administrador[];
+  error?: string;
+}> {
+  const client = createSupabaseClientInstance(config);
+  if (!client) {
+    return { ok: false, error: 'Credenciales de Supabase no configuradas.' };
+  }
+  const res = await client
+    .from('plantillas_fpdf')
+    .select('documento')
+    .eq('id', ADMINISTRADORES_DOC_ID)
+    .maybeSingle();
+  if (res.error) {
+    return { ok: false, error: res.error.message };
+  }
+  if (!res.data?.documento) {
+    return { ok: true, administradores: [] };
+  }
+  const rawList = parseJsonField<unknown>(res.data.documento, []);
+  if (!Array.isArray(rawList)) {
+    return { ok: true, administradores: [] };
+  }
+  const administradores: Administrador[] = rawList
+    .map((row) => {
+      const obj = (row ?? {}) as Record<string, unknown>;
+      return {
+        id: String(obj.id ?? ''),
+        nombre: String(obj.nombre ?? ''),
+        usuario: normalizeTeacherUsername(String(obj.usuario ?? '')),
+        activa: obj.activa === undefined ? true : Boolean(obj.activa),
+        createdAt: String(obj.createdAt ?? new Date().toISOString()),
+      };
+    })
+    .filter((a) => Boolean(a.id))
+    .sort(compareAdministradores);
+  return { ok: true, administradores };
 }
 
 function isMissingColumnError(msg?: string): boolean {
@@ -1170,6 +1379,16 @@ export async function syncAllStateToSupabase(
     }
   }
 
+  if (state.administradores) {
+    const rAdm = await pushAdministradoresToSupabase(config, state.administradores);
+    if (!rAdm.ok) {
+      return {
+        ok: false,
+        message: `Error en administradores: ${rAdm.error}`,
+      };
+    }
+  }
+
   if (state.extraacademicaIndicadoresBanco) {
     const rExtraInd = await pushExtraacademicaIndicadoresToSupabase(
       config,
@@ -1232,6 +1451,32 @@ export async function syncAllStateToSupabase(
         message: r6.missingTable
           ? 'Falta crear la tabla "instrumentos_evaluacion" en Supabase para guardar los instrumentos.'
           : `Error en instrumentos: ${r6.error}`,
+      };
+    }
+  }
+
+  if (state.controlPeriodosLapsos) {
+    const rLapsos = await pushControlPeriodosLapsosToSupabase(
+      config,
+      state.controlPeriodosLapsos
+    );
+    if (!rLapsos.ok) {
+      return {
+        ok: false,
+        message: `Error en control de lapsos: ${rLapsos.error}`,
+      };
+    }
+  }
+
+  if (state.historialPeriodos && state.historialPeriodos.length > 0) {
+    const rHist = await pushHistorialPeriodosToSupabase(
+      config,
+      state.historialPeriodos
+    );
+    if (!rHist.ok) {
+      return {
+        ok: false,
+        message: `Error en historial de períodos: ${rHist.error}`,
       };
     }
   }
@@ -1582,6 +1827,65 @@ export async function pushActiveTemplateToSupabase(
   return { ok: true };
 }
 
+export async function fetchAllPlantillasFromSupabase(
+  config: SupabaseConnectionConfig
+): Promise<{
+  ok: boolean;
+  plantillas?: SupabasePlantillaItem[];
+  error?: string;
+}> {
+  const client = createSupabaseClientInstance(config);
+  if (!client) {
+    return { ok: false, error: 'Credenciales de Supabase no configuradas.' };
+  }
+  const res = await client
+    .from('plantillas_fpdf')
+    .select('*')
+    .not('id', 'like', 'sys_%')
+    .order('updated_at', { ascending: false })
+    .limit(40);
+  if (res.error) {
+    return { ok: false, error: res.error.message };
+  }
+  const rows = Array.isArray(res.data) ? res.data : [];
+  const plantillas: SupabasePlantillaItem[] = rows
+    .map((row) => {
+      const rec = row as Record<string, unknown>;
+      const parsed = parsePlantillaDoc(rec.documento);
+      if (!parsed) return null;
+      const id = String(rec.id ?? parsed.id ?? '');
+      if (!id) return null;
+      return {
+        id,
+        nombre: String(rec.nombre ?? parsed.name ?? 'Plantilla'),
+        esActiva: Boolean(rec.es_activa),
+        updatedAt: String(rec.updated_at ?? parsed.updatedAt ?? ''),
+        documento: { ...parsed, id },
+      };
+    })
+    .filter((item): item is SupabasePlantillaItem => Boolean(item));
+  return { ok: true, plantillas };
+}
+
+export async function deletePlantillaFromSupabase(
+  config: SupabaseConnectionConfig,
+  plantillaId: string
+): Promise<{ ok: boolean; error?: string }> {
+  const client = createSupabaseClientInstance(config);
+  if (!client) return { ok: true };
+  if (!plantillaId || plantillaId.startsWith('sys_')) {
+    return { ok: false, error: 'ID de plantilla inválido.' };
+  }
+  const res = await client
+    .from('plantillas_fpdf')
+    .delete()
+    .eq('id', plantillaId);
+  if (res.error) {
+    return { ok: false, error: res.error.message };
+  }
+  return { ok: true };
+}
+
 export async function pushIndicadoresBancoToSupabase(
   config: SupabaseConnectionConfig,
   indicadoresBanco: Partial<Record<GradoEscolar, IndicadorBase[]>>
@@ -1662,6 +1966,25 @@ export async function pushSupervisoresToSupabase(
   return { ok: true };
 }
 
+export async function pushAdministradoresToSupabase(
+  config: SupabaseConnectionConfig,
+  administradores: Administrador[]
+): Promise<{ ok: boolean; error?: string }> {
+  const client = createSupabaseClientInstance(config);
+  if (!client) return { ok: true };
+  const res = await client.from('plantillas_fpdf').upsert({
+    id: ADMINISTRADORES_DOC_ID,
+    nombre: '__administradores__',
+    documento: administradores,
+    es_activa: false,
+    updated_at: new Date().toISOString(),
+  });
+  if (res.error) {
+    return { ok: false, error: res.error.message };
+  }
+  return { ok: true };
+}
+
 export async function pushExtraacademicaIndicadoresToSupabase(
   config: SupabaseConnectionConfig,
   banco: ExtraacademicaIndicadoresBanco
@@ -1719,6 +2042,166 @@ export async function pushAuditoriaActualizacionesToSupabase(
   return { ok: true };
 }
 
+export async function checkLapsosTablesInSupabase(
+  config: SupabaseConnectionConfig
+): Promise<{
+  ok: boolean;
+  periodosLapsosExists: boolean;
+  boletasLapsosExists: boolean;
+  historialPeriodosExists: boolean;
+}> {
+  const client = createSupabaseClientInstance(config);
+  if (!client) {
+    return {
+      ok: false,
+      periodosLapsosExists: false,
+      boletasLapsosExists: false,
+      historialPeriodosExists: false,
+    };
+  }
+  const [r1, r2, r3] = await Promise.all([
+    client.from('periodos_lapsos').select('id').limit(1),
+    client.from('boletas_lapsos').select('id').limit(1),
+    client.from('historial_periodos').select('id').limit(1),
+  ]);
+  return {
+    ok: true,
+    periodosLapsosExists: !r1.error || !isMissingTableError(r1.error.message),
+    boletasLapsosExists: !r2.error || !isMissingTableError(r2.error.message),
+    historialPeriodosExists: !r3.error || !isMissingTableError(r3.error.message),
+  };
+}
+
+export async function pushControlPeriodosLapsosToSupabase(
+  config: SupabaseConnectionConfig,
+  control: ControlPeriodosLapsos
+): Promise<{ ok: boolean; missingTables?: boolean; error?: string }> {
+  const client = createSupabaseClientInstance(config);
+  if (!client) return { ok: true };
+
+  const now = new Date().toISOString();
+  const res = await client.from('periodos_lapsos').upsert({
+    id: 'control_actual',
+    periodo_escolar_actual: control.periodoEscolarActual,
+    lapso_activo: control.lapsoActivo,
+    estados_lapsos: control.estadosLapsos,
+    lapsos_data: control.lapsosData,
+    updated_at: now,
+  });
+
+  if (res.error && isMissingTableError(res.error.message)) {
+    const fallbackRes = await client.from('plantillas_fpdf').upsert({
+      id: PERIODOS_LAPSOS_DOC_ID,
+      nombre: '__periodos_lapsos__',
+      documento: control,
+      es_activa: false,
+      updated_at: now,
+    });
+    if (fallbackRes.error) {
+      return { ok: false, error: fallbackRes.error.message };
+    }
+    return { ok: true, missingTables: true };
+  }
+
+  if (res.error) {
+    return { ok: false, error: res.error.message };
+  }
+
+  // Sincroniza también las filas normalizadas en boletas_lapsos para el período actual
+  const lapsoNums: NumeroLapso[] = [1, 2, 3];
+  const boletaRows: Array<Record<string, unknown>> = [];
+  for (const num of lapsoNums) {
+    const snap = control.lapsosData[num];
+    if (!snap || !Array.isArray(snap.boletas)) continue;
+    for (const bol of snap.boletas) {
+      boletaRows.push({
+        id: `${control.periodoEscolarActual}__L${num}__${bol.estudianteId}`,
+        periodo_escolar: control.periodoEscolarActual,
+        lapso: num,
+        estudiante_id: bol.estudianteId,
+        grado: bol.grado,
+        titulo: bol.titulo ?? 'INFORME PEDAGÓGICO – EDUCACIÓN PRIMARIA',
+        docente_nombre: bol.docenteNombre ?? '',
+        fecha_entrega: bol.fechaEntrega ?? '',
+        proyecto_aprendizaje: bol.proyectoAprendizaje ?? '',
+        indicadores: bol.indicadores ?? [],
+        recomendaciones: bol.recomendaciones ?? '',
+        updated_at: bol.updatedAt || now,
+      });
+    }
+  }
+
+  if (boletaRows.length > 0) {
+    for (const chunk of chunkArray(boletaRows, 200)) {
+      const bRes = await client
+        .from('boletas_lapsos')
+        .upsert(chunk, { onConflict: 'periodo_escolar,lapso,estudiante_id' });
+      if (bRes.error && !isMissingTableError(bRes.error.message)) {
+        return { ok: false, error: `Error en boletas_lapsos: ${bRes.error.message}` };
+      }
+    }
+  }
+
+  // Mantiene también sys_periodos_lapsos actualizado como espejo secundario
+  await client.from('plantillas_fpdf').upsert({
+    id: PERIODOS_LAPSOS_DOC_ID,
+    nombre: '__periodos_lapsos__',
+    documento: control,
+    es_activa: false,
+    updated_at: now,
+  });
+
+  return { ok: true };
+}
+
+export async function pushHistorialPeriodosToSupabase(
+  config: SupabaseConnectionConfig,
+  historial: HistorialPeriodoEscolar[]
+): Promise<{ ok: boolean; missingTables?: boolean; error?: string }> {
+  const client = createSupabaseClientInstance(config);
+  if (!client) return { ok: true };
+  const now = new Date().toISOString();
+
+  if (historial.length > 0) {
+    const payload = historial.map((item) => ({
+      id: item.id,
+      periodo_escolar: item.periodoEscolar,
+      creado_at: item.creadoAt || now,
+      creado_por_nombre: item.creadoPorNombre,
+      creado_por_usuario: item.creadoPorUsuario,
+      nota: item.nota ?? '',
+      snapshot: item,
+    }));
+    const res = await client.from('historial_periodos').upsert(payload);
+    if (res.error && isMissingTableError(res.error.message)) {
+      const fallbackRes = await client.from('plantillas_fpdf').upsert({
+        id: HISTORIAL_PERIODOS_DOC_ID,
+        nombre: '__historial_periodos__',
+        documento: historial,
+        es_activa: false,
+        updated_at: now,
+      });
+      if (fallbackRes.error) {
+        return { ok: false, error: fallbackRes.error.message };
+      }
+      return { ok: true, missingTables: true };
+    }
+    if (res.error) {
+      return { ok: false, error: res.error.message };
+    }
+  }
+
+  await client.from('plantillas_fpdf').upsert({
+    id: HISTORIAL_PERIODOS_DOC_ID,
+    nombre: '__historial_periodos__',
+    documento: historial,
+    es_activa: false,
+    updated_at: now,
+  });
+
+  return { ok: true };
+}
+
 export async function clearDatabaseInSupabase(
   config: SupabaseConnectionConfig,
   options: { includeMaestras: boolean }
@@ -1745,6 +2228,7 @@ export async function clearDatabaseInSupabase(
     }
     await client.from('plantillas_fpdf').delete().eq('id', EXTRA_PROFESORES_DOC_ID);
     await client.from('plantillas_fpdf').delete().eq('id', SUPERVISORES_DOC_ID);
+    await client.from('plantillas_fpdf').delete().eq('id', ADMINISTRADORES_DOC_ID);
   }
 
   await client.from('plantillas_fpdf').delete().eq('id', INDICADORES_BANCO_DOC_ID);

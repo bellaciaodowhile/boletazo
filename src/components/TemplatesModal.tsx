@@ -1,5 +1,6 @@
 import React from 'react';
-import { FilePlus2, FolderOpen, Trash2, X } from 'lucide-react';
+import { Cloud, FilePlus2, FolderOpen, Trash2, X } from 'lucide-react';
+import { SupabasePlantillaItem } from '../services/supabaseService';
 import { TemplateDocument } from '../types/template';
 import { PAPER_PRESETS, getPageDimensionsMm } from '../utils/paperSizes';
 
@@ -8,11 +9,13 @@ interface TemplatesModalProps {
   onClose: () => void;
   starterTemplates: TemplateDocument[];
   savedTemplates: TemplateDocument[];
+  remotePlantillas?: SupabasePlantillaItem[];
   activeTemplateId: string;
   onSelectTemplate: (tpl: TemplateDocument) => void;
   onCreateBlank: () => void;
   onSaveCurrentAsCopy: () => void;
   onDeleteSaved: (id: string) => void;
+  onDeleteRemote?: (id: string) => void;
 }
 
 export const TemplatesModal: React.FC<TemplatesModalProps> = ({
@@ -20,22 +23,32 @@ export const TemplatesModal: React.FC<TemplatesModalProps> = ({
   onClose,
   starterTemplates,
   savedTemplates,
+  remotePlantillas = [],
   activeTemplateId,
   onSelectTemplate,
   onCreateBlank,
   onSaveCurrentAsCopy,
   onDeleteSaved,
+  onDeleteRemote,
 }) => {
   if (!isOpen) return null;
 
-  const renderCard = (tpl: TemplateDocument, isSaved: boolean) => {
+  const renderCard = (
+    tpl: TemplateDocument,
+    options: {
+      isSaved?: boolean;
+      isRemote?: boolean;
+      isRemoteActive?: boolean;
+      onDelete?: (id: string) => void;
+    } = {}
+  ) => {
     const dims = getPageDimensionsMm(tpl.page);
     const preset = PAPER_PRESETS[tpl.page.preset] ?? PAPER_PRESETS.a4;
     const isActive = tpl.id === activeTemplateId;
 
     return (
       <div
-        key={tpl.id}
+        key={`${options.isRemote ? 'remote_' : options.isSaved ? 'local_' : 'starter_'}${tpl.id}`}
         className={`p-4 rounded-lg border transition-colors flex flex-col justify-between gap-3 ${
           isActive
             ? 'border-blue-700 bg-blue-50/40'
@@ -44,13 +57,27 @@ export const TemplatesModal: React.FC<TemplatesModalProps> = ({
       >
         <div>
           <div className="flex items-start justify-between gap-2">
-            <h4 className="text-sm font-semibold text-slate-900">{tpl.name}</h4>
-            {isSaved && (
+            <div className="min-w-0">
+              <h4 className="text-sm font-semibold text-slate-900 truncate">
+                {tpl.name}
+              </h4>
+              {isActive && (
+                <span className="inline-block mt-1 px-1.5 py-0.5 text-[10px] font-semibold bg-blue-100 text-blue-800 rounded">
+                  En uso actual
+                </span>
+              )}
+              {!isActive && options.isRemoteActive && (
+                <span className="inline-block mt-1 px-1.5 py-0.5 text-[10px] font-semibold bg-emerald-100 text-emerald-800 rounded">
+                  Activa en Supabase
+                </span>
+              )}
+            </div>
+            {(options.isSaved || options.isRemote) && options.onDelete && !isActive && (
               <button
                 type="button"
-                onClick={() => onDeleteSaved(tpl.id)}
+                onClick={() => options.onDelete?.(tpl.id)}
                 title="Eliminar plantilla guardada"
-                className="p-1 text-slate-400 hover:text-red-600 rounded cursor-pointer"
+                className="p-1 text-slate-400 hover:text-red-600 rounded cursor-pointer shrink-0"
               >
                 <Trash2 className="w-3.5 h-3.5" />
               </button>
@@ -71,7 +98,7 @@ export const TemplatesModal: React.FC<TemplatesModalProps> = ({
           }}
           className="w-full px-3 py-1.5 text-xs font-semibold text-slate-800 bg-slate-100 hover:bg-slate-200 rounded-md transition-colors cursor-pointer"
         >
-          Abrir en editor
+          {options.isRemote ? 'Activar y abrir en editor' : 'Abrir en editor'}
         </button>
       </div>
     );
@@ -92,7 +119,7 @@ export const TemplatesModal: React.FC<TemplatesModalProps> = ({
               Biblioteca de Plantillas
             </h2>
             <p className="text-xs text-slate-500">
-              Carga un modelo base A4, Carta, Oficio o personalizado, o continúa editando tus diseños guardados.
+              Carga un modelo Legal/Oficio, A4, Carta o personalizado, o recupera tus diseños guardados en Supabase y en este navegador.
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
@@ -128,18 +155,39 @@ export const TemplatesModal: React.FC<TemplatesModalProps> = ({
         </div>
 
         <div className="p-4 sm:p-6 overflow-y-auto space-y-6">
-          {/* Guardadas por el usuario */}
+          {/* Guardadas en Supabase */}
+          {remotePlantillas.length > 0 && (
+            <div>
+              <h3 className="text-xs font-semibold text-slate-700 mb-3 flex items-center gap-1.5">
+                <Cloud className="w-3.5 h-3.5 text-blue-700" />
+                <span>Plantillas en Supabase ({remotePlantillas.length})</span>
+              </h3>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                {remotePlantillas.map((item) =>
+                  renderCard(item.documento, {
+                    isRemote: true,
+                    isRemoteActive: item.esActiva,
+                    onDelete: onDeleteRemote,
+                  })
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* Guardadas por el usuario en este navegador */}
           <div>
             <h3 className="text-xs font-semibold text-slate-700 mb-3">
-              Mis plantillas guardadas ({savedTemplates.length})
+              Mis plantillas guardadas localmente ({savedTemplates.length})
             </h3>
             {savedTemplates.length === 0 ? (
               <div className="p-4 border border-dashed border-slate-200 rounded-lg text-xs text-slate-500">
-                No tienes plantillas guardadas todavía. Usa el botón "Guardar" en la barra superior para conservar tu diseño actual en este navegador.
+                No tienes plantillas guardadas localmente todavía. Usa el botón "Guardar" en la barra superior para conservar tu diseño actual.
               </div>
             ) : (
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-                {savedTemplates.map((tpl) => renderCard(tpl, true))}
+                {savedTemplates.map((tpl) =>
+                  renderCard(tpl, { isSaved: true, onDelete: onDeleteSaved })
+                )}
               </div>
             )}
           </div>
@@ -150,7 +198,7 @@ export const TemplatesModal: React.FC<TemplatesModalProps> = ({
               Plantillas base incluidas
             </h3>
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-              {starterTemplates.map((tpl) => renderCard(tpl, false))}
+              {starterTemplates.map((tpl) => renderCard(tpl))}
             </div>
           </div>
         </div>

@@ -1,5 +1,6 @@
 import React, { useEffect } from 'react';
 import {
+  Archive,
   ChevronLeft,
   ChevronRight,
   ClipboardList,
@@ -11,6 +12,7 @@ import {
   LayoutGrid,
   LayoutTemplate,
   ListChecks,
+  Lock,
   LogOut,
   ShieldCheck,
   UserCog,
@@ -19,10 +21,14 @@ import {
 } from 'lucide-react';
 import {
   ConfiguracionPlantel,
+  NumeroLapso,
   UserSession,
   WorkspaceSection,
+  getLapsoLabel,
   getSessionGrados,
+  hasAdminAccess,
   isInicialNivel,
+  isSuperAdminSession,
 } from '../types/school';
 import type { WorkspaceTab } from './HeaderBar';
 
@@ -32,6 +38,8 @@ interface AppSidebarProps {
   studentsCount: number;
   activeTab: WorkspaceTab;
   schoolSection: WorkspaceSection;
+  activeLapso?: NumeroLapso;
+  isActiveLapsoClosed?: boolean;
   showBoletaHeaderEditor: boolean;
   showTeacherProfileEditor: boolean;
   desktopOpen: boolean;
@@ -61,6 +69,8 @@ export const AppSidebar: React.FC<AppSidebarProps> = ({
   studentsCount,
   activeTab,
   schoolSection,
+  activeLapso = 1,
+  isActiveLapsoClosed = false,
   showBoletaHeaderEditor,
   showTeacherProfileEditor,
   desktopOpen,
@@ -73,9 +83,11 @@ export const AppSidebar: React.FC<AppSidebarProps> = ({
   onOpenTeacherProfilePanel,
   onLogout,
 }) => {
-  const isAdmin = session.role === 'admin';
+  const isAdmin = hasAdminAccess(session);
+  const isSuperAdmin = isSuperAdminSession(session);
   const isSupervisor = session.role === 'supervisor';
   const isExtra = session.role === 'extraacademica';
+  const adminRoleLabel = isSuperAdmin ? 'Superadministrador' : 'Administrador';
   const sessionGrados = getSessionGrados(session);
   const isSharedInicialTeacher =
     !isAdmin &&
@@ -180,7 +192,7 @@ export const AppSidebar: React.FC<AppSidebarProps> = ({
             </button>
 
             <div
-              title={`${isAdmin ? 'Administrador' : isSupervisor ? 'Supervisor' : isExtra ? 'Extraacadémica' : 'Maestra'}: ${session.displayName} (@${session.usuario})${!isAdmin ? ` · ${teacherScopeLabel}` : ''}`}
+              title={`${isAdmin ? adminRoleLabel : isSupervisor ? 'Supervisor' : isExtra ? 'Extraacadémica' : 'Maestra'}: ${session.displayName} (@${session.usuario})${!isAdmin ? ` · ${teacherScopeLabel}` : ''}`}
               className={`w-9 h-9 rounded-lg flex items-center justify-center text-xs font-bold shrink-0 shadow-2xs ${userBadgeClass}`}
             >
               {getInitials(session.displayName)}
@@ -210,7 +222,7 @@ export const AppSidebar: React.FC<AppSidebarProps> = ({
                     )}
                     <span className="text-[11px] font-bold uppercase tracking-wide text-slate-600 truncate">
                       {isAdmin
-                        ? 'Administrador'
+                        ? adminRoleLabel
                         : isSupervisor
                           ? 'Supervisor'
                           : isExtra
@@ -264,6 +276,17 @@ export const AppSidebar: React.FC<AppSidebarProps> = ({
                 {studentsCount} alumno{studentsCount === 1 ? '' : 's'} visible
                 {studentsCount === 1 ? '' : 's'}
               </div>
+              <div
+                className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-[10px] font-bold ${
+                  isActiveLapsoClosed
+                    ? 'bg-amber-50 text-amber-900 border-amber-300'
+                    : 'bg-blue-50 text-blue-800 border-blue-200'
+                }`}
+              >
+                {isActiveLapsoClosed && <Lock className="w-2.5 h-2.5 shrink-0" />}
+                <span>{getLapsoLabel(activeLapso)}</span>
+                <span>{isActiveLapsoClosed ? '· Cerrado' : '· Abierto'}</span>
+              </div>
             </div>
           </div>
         )}
@@ -301,6 +324,17 @@ export const AppSidebar: React.FC<AppSidebarProps> = ({
                 () =>
                   handleAction(() => {
                     onSelectSchoolSection('extraacademica_indicadores');
+                  }, isMobileDrawer),
+                collapsedDesktop
+              )}
+
+              {renderNavButton(
+                'Historial escolar',
+                <Archive className="w-4 h-4" />,
+                activeTab === 'boletas' && schoolSection === 'lapsos_historial',
+                () =>
+                  handleAction(() => {
+                    onSelectSchoolSection('lapsos_historial');
                   }, isMobileDrawer),
                 collapsedDesktop
               )}
@@ -350,6 +384,17 @@ export const AppSidebar: React.FC<AppSidebarProps> = ({
                   collapsedDesktop
                 )}
 
+                {renderNavButton(
+                  isAdmin || isSupervisor ? 'Lapsos e Historial' : 'Historial escolar',
+                  <Archive className="w-4 h-4" />,
+                  activeTab === 'boletas' && schoolSection === 'lapsos_historial',
+                  () =>
+                    handleAction(() => {
+                      onSelectSchoolSection('lapsos_historial');
+                    }, isMobileDrawer),
+                  collapsedDesktop
+                )}
+
                 {isAdmin && (
                   <>
                     {renderNavButton(
@@ -374,16 +419,17 @@ export const AppSidebar: React.FC<AppSidebarProps> = ({
                       collapsedDesktop
                     )}
 
-                    {renderNavButton(
-                      'Instrumentos (Beta)',
-                      <ClipboardList className="w-4 h-4" />,
-                      activeTab === 'boletas' && schoolSection === 'instrumentos_beta',
-                      () =>
-                        handleAction(() => {
-                          onSelectSchoolSection('instrumentos_beta');
-                        }, isMobileDrawer),
-                      collapsedDesktop
-                    )}
+                    {isSuperAdmin &&
+                      renderNavButton(
+                        'Instrumentos (Beta)',
+                        <ClipboardList className="w-4 h-4" />,
+                        activeTab === 'boletas' && schoolSection === 'instrumentos_beta',
+                        () =>
+                          handleAction(() => {
+                            onSelectSchoolSection('instrumentos_beta');
+                          }, isMobileDrawer),
+                        collapsedDesktop
+                      )}
                   </>
                 )}
               </div>
@@ -440,13 +486,14 @@ export const AppSidebar: React.FC<AppSidebarProps> = ({
                       collapsedDesktop
                     )}
 
-                    {renderNavButton(
-                      'Supabase',
-                      <Database className="w-4 h-4" />,
-                      activeTab === 'supabase',
-                      () => handleAction(() => onChangeTab('supabase'), isMobileDrawer),
-                      collapsedDesktop
-                    )}
+                    {isSuperAdmin &&
+                      renderNavButton(
+                        'Supabase',
+                        <Database className="w-4 h-4" />,
+                        activeTab === 'supabase',
+                        () => handleAction(() => onChangeTab('supabase'), isMobileDrawer),
+                        collapsedDesktop
+                      )}
 
                     {renderNavButton(
                       'Changelog',

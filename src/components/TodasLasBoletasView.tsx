@@ -446,8 +446,8 @@ export const TodasLasBoletasView: React.FC<TodasLasBoletasViewProps> = ({
                 const { estudiante, boleta, totalInd, evalInd, isComplete, isOverflowing, excessMm } =
                   item;
                 const maestraLabel =
-                  (maestrasByGrado.get(estudiante.grado) ?? []).join(', ') ||
                   boleta.docenteNombre ||
+                  (maestrasByGrado.get(estudiante.grado) ?? []).join(', ') ||
                   'Sin maestra';
 
                 return (

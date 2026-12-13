@@ -1,4 +1,5 @@
 import {
+  Administrador,
   BoletaInforme,
   Estudiante,
   GRADOS_ESCOLARES,
@@ -8,6 +9,7 @@ import {
   MateriaExtraacademica,
   ProfesorExtraacademica,
   Supervisor,
+  compareAdministradores,
   compareMaestrasByGrado,
   compareProfesoresExtraacademica,
   compareSupervisores,
@@ -21,6 +23,15 @@ export const DEFAULT_ADMIN_USERNAME = 'admin';
 export const RESERVED_ADMIN_USERNAMES = new Set([
   'admin',
   'administrador',
+  'superadmin',
+  'superadministrador',
+  'directora',
+]);
+
+export const RESERVED_SUPERADMIN_USERNAMES = new Set([
+  'admin',
+  'superadmin',
+  'superadministrador',
   'directora',
 ]);
 
@@ -52,25 +63,36 @@ export function isReservedAdminUsername(
   return Boolean(activeNorm) && normUsername === activeNorm;
 }
 
+export function isReservedSuperAdminUsername(
+  normUsername: string,
+  activeSuperAdminUsername?: string
+): boolean {
+  if (!normUsername) return false;
+  if (RESERVED_SUPERADMIN_USERNAMES.has(normUsername)) return true;
+  const activeNorm = normalizeTeacherUsername(activeSuperAdminUsername ?? '');
+  return Boolean(activeNorm) && normUsername === activeNorm;
+}
+
 export function validateAdminUsername(
   rawUsuario: string,
   existingMaestras: Maestra[],
   existingExtraTeachers: ProfesorExtraacademica[] = [],
-  existingSupervisores: Supervisor[] = []
+  existingSupervisores: Supervisor[] = [],
+  existingAdministradores: Administrador[] = []
 ): { valid: boolean; normalized: string; error?: string } {
   const normalized = normalizeAdminUsername(rawUsuario);
   if (!normalized) {
     return {
       valid: false,
       normalized: '',
-      error: 'El usuario del Administrador es obligatorio (usa letras o números).',
+      error: 'El usuario del Superadministrador es obligatorio (usa letras o números).',
     };
   }
   if (normalized.length < 3) {
     return {
       valid: false,
       normalized,
-      error: 'El usuario del Administrador debe tener al menos 3 caracteres.',
+      error: 'El usuario del Superadministrador debe tener al menos 3 caracteres.',
     };
   }
   const conflict = existingMaestras.find(
@@ -80,7 +102,7 @@ export function validateAdminUsername(
     return {
       valid: false,
       normalized,
-      error: `El usuario "${normalized}" ya está asignado a la maestra ${conflict.nombre}. Elige un usuario distinto para el Administrador.`,
+      error: `El usuario "${normalized}" ya está asignado a la maestra ${conflict.nombre}. Elige un usuario distinto para el Superadministrador.`,
     };
   }
   const extraConflict = existingExtraTeachers.find(
@@ -90,7 +112,7 @@ export function validateAdminUsername(
     return {
       valid: false,
       normalized,
-      error: `El usuario "${normalized}" ya está asignado a ${extraConflict.nombre} (${extraConflict.materia}). Elige un usuario distinto para el Administrador.`,
+      error: `El usuario "${normalized}" ya está asignado a ${extraConflict.nombre} (${extraConflict.materia}). Elige un usuario distinto para el Superadministrador.`,
     };
   }
   const supConflict = existingSupervisores.find(
@@ -100,7 +122,17 @@ export function validateAdminUsername(
     return {
       valid: false,
       normalized,
-      error: `El usuario "${normalized}" ya está asignado al supervisor ${supConflict.nombre}. Elige un usuario distinto para el Administrador.`,
+      error: `El usuario "${normalized}" ya está asignado al supervisor ${supConflict.nombre}. Elige un usuario distinto para el Superadministrador.`,
+    };
+  }
+  const adminConflict = existingAdministradores.find(
+    (a) => normalizeTeacherUsername(a.usuario ?? '') === normalized
+  );
+  if (adminConflict) {
+    return {
+      valid: false,
+      normalized,
+      error: `El usuario "${normalized}" ya está asignado al administrador ${adminConflict.nombre}. Elige un usuario distinto para el Superadministrador.`,
     };
   }
   return { valid: true, normalized };
@@ -146,7 +178,8 @@ export function suggestUniqueTeacherUsername(
   excludeId?: string,
   activeAdminUsername?: string,
   existingExtraTeachers: ProfesorExtraacademica[] = [],
-  existingSupervisores: Supervisor[] = []
+  existingSupervisores: Supervisor[] = [],
+  existingAdministradores: Administrador[] = []
 ): string {
   const taken = new Set<string>(RESERVED_ADMIN_USERNAMES);
   const activeNorm = normalizeTeacherUsername(activeAdminUsername ?? '');
@@ -162,6 +195,10 @@ export function suggestUniqueTeacherUsername(
   }
   for (const s of existingSupervisores) {
     const norm = normalizeTeacherUsername(s.usuario ?? '');
+    if (norm) taken.add(norm);
+  }
+  for (const a of existingAdministradores) {
+    const norm = normalizeTeacherUsername(a.usuario ?? '');
     if (norm) taken.add(norm);
   }
 
@@ -182,7 +219,8 @@ export function validateTeacherUsername(
   excludeId?: string,
   activeAdminUsername?: string,
   existingExtraTeachers: ProfesorExtraacademica[] = [],
-  existingSupervisores: Supervisor[] = []
+  existingSupervisores: Supervisor[] = [],
+  existingAdministradores: Administrador[] = []
 ): { valid: boolean; normalized: string; error?: string } {
   const normalized = normalizeTeacherUsername(rawUsuario);
   if (!normalized) {
@@ -203,7 +241,7 @@ export function validateTeacherUsername(
     return {
       valid: false,
       normalized,
-      error: `El usuario "${normalized}" está reservado para el Administrador.`,
+      error: `El usuario "${normalized}" está reservado para la administración del plantel.`,
     };
   }
   const conflict = existingMaestras.find(
@@ -238,6 +276,16 @@ export function validateTeacherUsername(
       error: `El usuario "${normalized}" ya está asignado al supervisor ${supConflict.nombre}.`,
     };
   }
+  const adminConflict = existingAdministradores.find(
+    (a) => normalizeTeacherUsername(a.usuario ?? '') === normalized
+  );
+  if (adminConflict) {
+    return {
+      valid: false,
+      normalized,
+      error: `El usuario "${normalized}" ya está asignado al administrador ${adminConflict.nombre}.`,
+    };
+  }
   return { valid: true, normalized };
 }
 
@@ -259,7 +307,8 @@ export function suggestUniqueExtraTeacherUsername(
   existingMaestras: Maestra[],
   excludeId?: string,
   activeAdminUsername?: string,
-  existingSupervisores: Supervisor[] = []
+  existingSupervisores: Supervisor[] = [],
+  existingAdministradores: Administrador[] = []
 ): string {
   const taken = new Set<string>(RESERVED_ADMIN_USERNAMES);
   const activeNorm = normalizeTeacherUsername(activeAdminUsername ?? '');
@@ -275,6 +324,10 @@ export function suggestUniqueExtraTeacherUsername(
   }
   for (const s of existingSupervisores) {
     const norm = normalizeTeacherUsername(s.usuario ?? '');
+    if (norm) taken.add(norm);
+  }
+  for (const a of existingAdministradores) {
+    const norm = normalizeTeacherUsername(a.usuario ?? '');
     if (norm) taken.add(norm);
   }
 
@@ -314,7 +367,8 @@ export function validateExtraTeacherUsername(
   existingMaestras: Maestra[],
   excludeId?: string,
   activeAdminUsername?: string,
-  existingSupervisores: Supervisor[] = []
+  existingSupervisores: Supervisor[] = [],
+  existingAdministradores: Administrador[] = []
 ): { valid: boolean; normalized: string; error?: string } {
   const normalized = normalizeTeacherUsername(rawUsuario);
   if (!normalized) {
@@ -335,7 +389,7 @@ export function validateExtraTeacherUsername(
     return {
       valid: false,
       normalized,
-      error: `El usuario "${normalized}" está reservado para el Administrador.`,
+      error: `El usuario "${normalized}" está reservado para la administración del plantel.`,
     };
   }
   const extraConflict = existingExtraTeachers.find(
@@ -370,6 +424,16 @@ export function validateExtraTeacherUsername(
       error: `El usuario "${normalized}" ya está asignado al supervisor ${supConflict.nombre}.`,
     };
   }
+  const adminConflict = existingAdministradores.find(
+    (a) => normalizeTeacherUsername(a.usuario ?? '') === normalized
+  );
+  if (adminConflict) {
+    return {
+      valid: false,
+      normalized,
+      error: `El usuario "${normalized}" ya está asignado al administrador ${adminConflict.nombre}.`,
+    };
+  }
   return { valid: true, normalized };
 }
 
@@ -377,7 +441,8 @@ export function normalizeExistingProfesoresExtraSafe(
   profesores: ProfesorExtraacademica[],
   existingMaestras: Maestra[],
   activeAdminUsername?: string,
-  existingSupervisores: Supervisor[] = []
+  existingSupervisores: Supervisor[] = [],
+  existingAdministradores: Administrador[] = []
 ): ProfesorExtraacademica[] {
   const used = new Set<string>(RESERVED_ADMIN_USERNAMES);
   const activeNorm = normalizeTeacherUsername(activeAdminUsername ?? '');
@@ -388,6 +453,10 @@ export function normalizeExistingProfesoresExtraSafe(
   }
   for (const s of existingSupervisores) {
     const norm = normalizeTeacherUsername(s.usuario ?? '');
+    if (norm) used.add(norm);
+  }
+  for (const a of existingAdministradores) {
+    const norm = normalizeTeacherUsername(a.usuario ?? '');
     if (norm) used.add(norm);
   }
 
@@ -406,7 +475,8 @@ export function normalizeExistingProfesoresExtraSafe(
         existingMaestras,
         p.id,
         activeAdminUsername,
-        existingSupervisores
+        existingSupervisores,
+        existingAdministradores
       );
     }
     used.add(finalUser);
@@ -429,7 +499,8 @@ export function suggestUniqueSupervisorUsername(
   existingMaestras: Maestra[],
   existingExtraTeachers: ProfesorExtraacademica[],
   excludeId?: string,
-  activeAdminUsername?: string
+  activeAdminUsername?: string,
+  existingAdministradores: Administrador[] = []
 ): string {
   const taken = new Set<string>(RESERVED_ADMIN_USERNAMES);
   const activeNorm = normalizeTeacherUsername(activeAdminUsername ?? '');
@@ -445,6 +516,10 @@ export function suggestUniqueSupervisorUsername(
   for (const s of existingSupervisores) {
     if (excludeId && s.id === excludeId) continue;
     const norm = normalizeTeacherUsername(s.usuario ?? '');
+    if (norm) taken.add(norm);
+  }
+  for (const a of existingAdministradores) {
+    const norm = normalizeTeacherUsername(a.usuario ?? '');
     if (norm) taken.add(norm);
   }
 
@@ -484,7 +559,8 @@ export function validateSupervisorUsername(
   existingMaestras: Maestra[],
   existingExtraTeachers: ProfesorExtraacademica[],
   excludeId?: string,
-  activeAdminUsername?: string
+  activeAdminUsername?: string,
+  existingAdministradores: Administrador[] = []
 ): { valid: boolean; normalized: string; error?: string } {
   const normalized = normalizeTeacherUsername(rawUsuario);
   if (!normalized) {
@@ -505,7 +581,7 @@ export function validateSupervisorUsername(
     return {
       valid: false,
       normalized,
-      error: `El usuario "${normalized}" está reservado para el Administrador.`,
+      error: `El usuario "${normalized}" está reservado para la administración del plantel.`,
     };
   }
   const supConflict = existingSupervisores.find(
@@ -540,6 +616,16 @@ export function validateSupervisorUsername(
       error: `El usuario "${normalized}" ya está asignado a ${extraConflict.nombre} (${extraConflict.materia}).`,
     };
   }
+  const adminConflict = existingAdministradores.find(
+    (a) => normalizeTeacherUsername(a.usuario ?? '') === normalized
+  );
+  if (adminConflict) {
+    return {
+      valid: false,
+      normalized,
+      error: `El usuario "${normalized}" ya está asignado al administrador ${adminConflict.nombre}.`,
+    };
+  }
   return { valid: true, normalized };
 }
 
@@ -547,7 +633,8 @@ export function normalizeExistingSupervisoresSafe(
   supervisores: Supervisor[],
   existingMaestras: Maestra[],
   existingExtraTeachers: ProfesorExtraacademica[],
-  activeAdminUsername?: string
+  activeAdminUsername?: string,
+  existingAdministradores: Administrador[] = []
 ): Supervisor[] {
   const used = new Set<string>(RESERVED_ADMIN_USERNAMES);
   const activeNorm = normalizeTeacherUsername(activeAdminUsername ?? '');
@@ -558,6 +645,10 @@ export function normalizeExistingSupervisoresSafe(
   }
   for (const p of existingExtraTeachers) {
     const norm = normalizeTeacherUsername(p.usuario ?? '');
+    if (norm) used.add(norm);
+  }
+  for (const a of existingAdministradores) {
+    const norm = normalizeTeacherUsername(a.usuario ?? '');
     if (norm) used.add(norm);
   }
 
@@ -572,7 +663,8 @@ export function normalizeExistingSupervisoresSafe(
         existingMaestras,
         existingExtraTeachers,
         s.id,
-        activeAdminUsername
+        activeAdminUsername,
+        existingAdministradores
       );
     }
     used.add(finalUser);
@@ -586,6 +678,193 @@ export function normalizeExistingSupervisoresSafe(
   }
 
   return result.sort(compareSupervisores);
+}
+
+export function suggestUniqueAdministradorUsername(
+  nombre: string,
+  existingAdministradores: Administrador[],
+  existingMaestras: Maestra[],
+  existingExtraTeachers: ProfesorExtraacademica[],
+  existingSupervisores: Supervisor[],
+  excludeId?: string,
+  activeSuperAdminUsername?: string
+): string {
+  const taken = new Set<string>(RESERVED_SUPERADMIN_USERNAMES);
+  const activeNorm = normalizeTeacherUsername(activeSuperAdminUsername ?? '');
+  if (activeNorm) taken.add(activeNorm);
+  for (const m of existingMaestras) {
+    const norm = normalizeTeacherUsername(m.usuario ?? '');
+    if (norm) taken.add(norm);
+  }
+  for (const p of existingExtraTeachers) {
+    const norm = normalizeTeacherUsername(p.usuario ?? '');
+    if (norm) taken.add(norm);
+  }
+  for (const s of existingSupervisores) {
+    const norm = normalizeTeacherUsername(s.usuario ?? '');
+    if (norm) taken.add(norm);
+  }
+  for (const a of existingAdministradores) {
+    if (excludeId && a.id === excludeId) continue;
+    const norm = normalizeTeacherUsername(a.usuario ?? '');
+    if (norm) taken.add(norm);
+  }
+
+  const cleanedName = nombre
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/\b(prof|profa|lcda|lcdo|lic|dra|dr|admin|administrador|administradora)\b\.?/gi, ' ')
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .trim();
+  const words = cleanedName.split(/\s+/).filter((w) => w.length >= 2);
+  let base = '';
+  if (words.length >= 2) {
+    base = normalizeTeacherUsername(`${words[0]}.${words[1]}`);
+  } else if (words.length === 1) {
+    base = normalizeTeacherUsername(words[0]);
+  }
+  if (!base || isReservedSuperAdminUsername(base, activeSuperAdminUsername)) {
+    base = 'admin_plantel';
+  }
+
+  if (!taken.has(base)) return base;
+
+  const withAdm = `${base}.adm`;
+  if (!taken.has(withAdm)) return withAdm;
+
+  let suffix = 2;
+  while (taken.has(`${base}_${suffix}`)) {
+    suffix += 1;
+  }
+  return `${base}_${suffix}`;
+}
+
+export function validateAdministradorUsername(
+  rawUsuario: string,
+  existingAdministradores: Administrador[],
+  existingMaestras: Maestra[],
+  existingExtraTeachers: ProfesorExtraacademica[],
+  existingSupervisores: Supervisor[],
+  excludeId?: string,
+  activeSuperAdminUsername?: string
+): { valid: boolean; normalized: string; error?: string } {
+  const normalized = normalizeTeacherUsername(rawUsuario);
+  if (!normalized) {
+    return {
+      valid: false,
+      normalized: '',
+      error: 'El usuario de acceso es obligatorio (usa letras o números).',
+    };
+  }
+  if (normalized.length < 3) {
+    return {
+      valid: false,
+      normalized,
+      error: 'El usuario debe tener al menos 3 caracteres.',
+    };
+  }
+  if (isReservedSuperAdminUsername(normalized, activeSuperAdminUsername)) {
+    return {
+      valid: false,
+      normalized,
+      error: `El usuario "${normalized}" está reservado para el Superadministrador.`,
+    };
+  }
+  const admConflict = existingAdministradores.find(
+    (a) =>
+      a.id !== excludeId &&
+      normalizeTeacherUsername(a.usuario ?? '') === normalized
+  );
+  if (admConflict) {
+    return {
+      valid: false,
+      normalized,
+      error: `El usuario "${normalized}" ya está asignado al administrador ${admConflict.nombre}.`,
+    };
+  }
+  const maestraConflict = existingMaestras.find(
+    (m) => normalizeTeacherUsername(m.usuario ?? '') === normalized
+  );
+  if (maestraConflict) {
+    return {
+      valid: false,
+      normalized,
+      error: `El usuario "${normalized}" ya está asignado a la maestra ${maestraConflict.nombre}.`,
+    };
+  }
+  const extraConflict = existingExtraTeachers.find(
+    (p) => normalizeTeacherUsername(p.usuario ?? '') === normalized
+  );
+  if (extraConflict) {
+    return {
+      valid: false,
+      normalized,
+      error: `El usuario "${normalized}" ya está asignado a ${extraConflict.nombre} (${extraConflict.materia}).`,
+    };
+  }
+  const supConflict = existingSupervisores.find(
+    (s) => normalizeTeacherUsername(s.usuario ?? '') === normalized
+  );
+  if (supConflict) {
+    return {
+      valid: false,
+      normalized,
+      error: `El usuario "${normalized}" ya está asignado al supervisor ${supConflict.nombre}.`,
+    };
+  }
+  return { valid: true, normalized };
+}
+
+export function normalizeExistingAdministradoresSafe(
+  administradores: Administrador[],
+  existingMaestras: Maestra[],
+  existingExtraTeachers: ProfesorExtraacademica[],
+  existingSupervisores: Supervisor[],
+  activeSuperAdminUsername?: string
+): Administrador[] {
+  const used = new Set<string>(RESERVED_SUPERADMIN_USERNAMES);
+  const activeNorm = normalizeTeacherUsername(activeSuperAdminUsername ?? '');
+  if (activeNorm) used.add(activeNorm);
+  for (const m of existingMaestras) {
+    const norm = normalizeTeacherUsername(m.usuario ?? '');
+    if (norm) used.add(norm);
+  }
+  for (const p of existingExtraTeachers) {
+    const norm = normalizeTeacherUsername(p.usuario ?? '');
+    if (norm) used.add(norm);
+  }
+  for (const s of existingSupervisores) {
+    const norm = normalizeTeacherUsername(s.usuario ?? '');
+    if (norm) used.add(norm);
+  }
+
+  const result: Administrador[] = [];
+  for (const a of administradores) {
+    const rawNorm = normalizeTeacherUsername(a.usuario ?? '');
+    let finalUser = rawNorm;
+    if (!finalUser || used.has(finalUser)) {
+      finalUser = suggestUniqueAdministradorUsername(
+        a.nombre,
+        result,
+        existingMaestras,
+        existingExtraTeachers,
+        existingSupervisores,
+        a.id,
+        activeSuperAdminUsername
+      );
+    }
+    used.add(finalUser);
+    result.push({
+      id: a.id,
+      nombre: a.nombre.trim() || 'Administrador',
+      usuario: finalUser,
+      activa: a.activa === undefined ? true : Boolean(a.activa),
+      createdAt: a.createdAt || new Date().toISOString(),
+    });
+  }
+
+  return result.sort(compareAdministradores);
 }
 
 export function parseGradosField(

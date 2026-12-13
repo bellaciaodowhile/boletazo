@@ -52,7 +52,7 @@ export const AdminChangelogView: React.FC = () => {
           <div className="space-y-1">
             <div className="flex items-center gap-2 text-xs text-slate-500 font-medium">
               <History className="w-3.5 h-3.5 text-blue-700 shrink-0" />
-              <span>Solo visible para el Administrador</span>
+              <span>Visible para Superadministrador y Administradores</span>
               <span aria-hidden="true">·</span>
               <span className="font-mono-code font-semibold text-slate-700 tabular-nums">
                 {CURRENT_APP_VERSION}

@@ -51,12 +51,12 @@ export function compareEstudiantesByGradoAndName(
   });
   if (secDiff !== 0) return secDiff;
 
-  const lastDiff = a.apellidos.localeCompare(b.apellidos, 'es', {
+  const lastDiff = (a.apellidos ?? '').localeCompare(b.apellidos ?? '', 'es', {
     sensitivity: 'base',
   });
   if (lastDiff !== 0) return lastDiff;
 
-  return a.nombres.localeCompare(b.nombres, 'es', { sensitivity: 'base' });
+  return (a.nombres ?? '').localeCompare(b.nombres ?? '', 'es', { sensitivity: 'base' });
 }
 
 export function compareMaestrasByGrado(
@@ -65,7 +65,7 @@ export function compareMaestrasByGrado(
 ): number {
   const gradeDiff = getGradoOrderIndex(a.grado) - getGradoOrderIndex(b.grado);
   if (gradeDiff !== 0) return gradeDiff;
-  return a.nombre.localeCompare(b.nombre, 'es', { sensitivity: 'base' });
+  return (a.nombre ?? '').localeCompare(b.nombre ?? '', 'es', { sensitivity: 'base' });
 }
 
 export type TipoCedula = 'C.E.' | 'C.I.';
@@ -152,6 +152,19 @@ export function normalizeIndicadorVineta(
   return 'check';
 }
 
+export type EstadoRevisionIndicador = 'pendiente' | 'aprobado' | 'observacion';
+
+export interface RevisionSupervisorIndicador {
+  estado: EstadoRevisionIndicador;
+  recomendacion?: string;
+  revisadoPorNombre?: string;
+  revisadoPorUsuario?: string;
+  revisadoPorRole?: UserRole;
+  revisadoAt?: string;
+  corregidoPorDocenteNombre?: string;
+  corregidoAt?: string;
+}
+
 export interface IndicadorBase {
   id: string;
   area: string;
@@ -163,6 +176,7 @@ export interface IndicadorBase {
    */
   estudianteIds?: string[];
   actualizadoPor?: RegistroActualizacion;
+  revisionSupervisor?: RevisionSupervisorIndicador;
 }
 
 export function normalizeEstudianteIds(
@@ -295,6 +309,21 @@ export function compareSupervisores(
   return a.nombre.localeCompare(b.nombre, 'es', { sensitivity: 'base' });
 }
 
+export interface Administrador {
+  id: string;
+  nombre: string;
+  usuario: string;
+  activa: boolean;
+  createdAt: string;
+}
+
+export function compareAdministradores(
+  a: { nombre: string },
+  b: { nombre: string }
+): number {
+  return a.nombre.localeCompare(b.nombre, 'es', { sensitivity: 'base' });
+}
+
 export type ExtraacademicaIndicadoresBanco = Partial<
   Record<MateriaExtraacademica, Partial<Record<GradoEscolar, IndicadorBase[]>>>
 >;
@@ -304,7 +333,20 @@ export type ExtraacademicaEvaluacionesMap = Record<
   Record<string, IndicadorNivel | ''>
 >;
 
-export type UserRole = 'admin' | 'teacher' | 'extraacademica' | 'supervisor';
+export type UserRole =
+  | 'superadmin'
+  | 'admin'
+  | 'teacher'
+  | 'extraacademica'
+  | 'supervisor';
+
+export function isSuperAdminRole(role?: UserRole | null): boolean {
+  return role === 'superadmin';
+}
+
+export function hasAdminRole(role?: UserRole | null): boolean {
+  return role === 'superadmin' || role === 'admin';
+}
 
 export interface RegistroActualizacion {
   nombre: string;
@@ -325,12 +367,124 @@ export interface AuditoriaActualizaciones {
   maestras?: Record<string, RegistroActualizacion>;
   profesoresExtra?: Record<string, RegistroActualizacion>;
   supervisores?: Record<string, RegistroActualizacion>;
+  administradores?: Record<string, RegistroActualizacion>;
+}
+
+export type NumeroLapso = 1 | 2 | 3;
+
+export const LAPSO_SHORT_LABELS: Record<NumeroLapso, string> = {
+  1: '1er Lapso',
+  2: '2do Lapso',
+  3: '3er Lapso',
+};
+
+export const LAPSOS_ESCOLARES: Array<{
+  numero: NumeroLapso;
+  label: string;
+  shortLabel: string;
+}> = [
+  { numero: 1, label: '1er Lapso (Momento 1)', shortLabel: '1er Lapso' },
+  { numero: 2, label: '2do Lapso (Momento 2)', shortLabel: '2do Lapso' },
+  { numero: 3, label: '3er Lapso (Momento 3)', shortLabel: '3er Lapso' },
+];
+
+export function getLapsoLabel(
+  lapso: NumeroLapso,
+  includeMomento = false
+): string {
+  const item = LAPSOS_ESCOLARES.find((l) => l.numero === lapso);
+  if (!item) return LAPSO_SHORT_LABELS[1];
+  return includeMomento ? item.label : item.shortLabel;
+}
+
+export interface EstadoLapsoInfo {
+  numero: NumeroLapso;
+  cerrado: boolean;
+  cerradoPorNombre?: string;
+  cerradoPorUsuario?: string;
+  cerradoPorRole?: UserRole;
+  cerradoAt?: string;
+  reabiertoPorNombre?: string;
+  reabiertoPorUsuario?: string;
+  reabiertoAt?: string;
+}
+
+export interface LapsoAcademicoSnapshot {
+  numero: NumeroLapso;
+  boletas: BoletaInforme[];
+  indicadoresBanco: Partial<Record<GradoEscolar, IndicadorBase[]>>;
+  indicadoresOrdenPorGrado?: Partial<Record<GradoEscolar, string[]>>;
+  indicadoresOrdenPorEstudiante?: Record<string, string[]>;
+  extraacademicaIndicadoresBanco?: ExtraacademicaIndicadoresBanco;
+  extraacademicaEvaluaciones?: ExtraacademicaEvaluacionesMap;
+  instrumentosEvaluacion?: InstrumentoEvaluacion[];
+  updatedAt: string;
+}
+
+export interface ControlPeriodosLapsos {
+  periodoEscolarActual: string;
+  lapsoActivo: NumeroLapso;
+  estadosLapsos: Record<NumeroLapso, EstadoLapsoInfo>;
+  lapsosData: Partial<Record<NumeroLapso, LapsoAcademicoSnapshot>>;
+}
+
+export interface HistorialPeriodoEscolar {
+  id: string;
+  periodoEscolar: string;
+  creadoAt: string;
+  creadoPorNombre: string;
+  creadoPorUsuario: string;
+  nota?: string;
+  configuracionPlantel: ConfiguracionPlantel;
+  plantillaActiva: TemplateDocument;
+  maestras: Maestra[];
+  profesoresExtraacademica: ProfesorExtraacademica[];
+  supervisores: Supervisor[];
+  administradores?: Administrador[];
+  estudiantes: Estudiante[];
+  estadosLapsos: Record<NumeroLapso, EstadoLapsoInfo>;
+  lapsosData: Partial<Record<NumeroLapso, LapsoAcademicoSnapshot>>;
+}
+
+export function extractPeriodoEscolarFromAnio(anioEscolar?: string): string {
+  const raw = (anioEscolar ?? '').trim();
+  const match = raw.match(/(\d{4}\s*[-/]\s*\d{4})/);
+  if (match) {
+    return match[1].replace(/\s+/g, '');
+  }
+  return raw || '2025-2026';
+}
+
+export function detectLapsoFromAnioEscolar(anioEscolar?: string): NumeroLapso {
+  const norm = (anioEscolar ?? '').toLowerCase();
+  if (/\b(3er|tercer|momento\s*3|lapso\s*3)\b/.test(norm)) return 3;
+  if (/\b(2do|segundo|momento\s*2|lapso\s*2)\b/.test(norm)) return 2;
+  return 1;
+}
+
+export function formatAnioEscolarWithLapso(
+  lapso: NumeroLapso,
+  periodoEscolar: string
+): string {
+  const lapsoText =
+    lapso === 1 ? '1er LAPSO' : lapso === 2 ? '2do LAPSO' : '3er LAPSO';
+  const cleanPeriodo = extractPeriodoEscolarFromAnio(periodoEscolar);
+  return `${lapsoText}, AÑO ESCOLAR ${cleanPeriodo}`;
+}
+
+export function createDefaultEstadosLapsos(): Record<NumeroLapso, EstadoLapsoInfo> {
+  return {
+    1: { numero: 1, cerrado: false },
+    2: { numero: 2, cerrado: false },
+    3: { numero: 3, cerrado: false },
+  };
 }
 
 export type WorkspaceSection =
   | 'boletas'
   | 'todas_boletas'
   | 'indicadores'
+  | 'lapsos_historial'
   | 'plantel_maestras'
   | 'importar_pdfs'
   | 'instrumentos_beta'
@@ -341,18 +495,27 @@ export interface UserSession {
   role: UserRole;
   displayName: string;
   usuario: string;
-  grado: GradoEscolar | null; // null para Administrador, Supervisor y Extraacadémica; grado principal para Maestra
+  grado: GradoEscolar | null; // null para Superadministrador, Administrador, Supervisor y Extraacadémica; grado principal para Maestra
   grados?: GradoEscolar[]; // Para maestra compartida (ej. los 3 niveles de Educación Inicial)
   maestraId?: string;
   materiaExtraacademica?: MateriaExtraacademica;
   extraTeacherId?: string;
   supervisorId?: string;
+  adminId?: string;
+}
+
+export function isSuperAdminSession(session?: UserSession | null): boolean {
+  return session?.role === 'superadmin';
+}
+
+export function hasAdminAccess(session?: UserSession | null): boolean {
+  return session?.role === 'superadmin' || session?.role === 'admin';
 }
 
 export function getSessionGrados(session: UserSession | null): GradoEscolar[] {
   if (!session) return [];
   if (
-    session.role === 'admin' ||
+    hasAdminAccess(session) ||
     session.role === 'extraacademica' ||
     session.role === 'supervisor'
   ) {
@@ -373,7 +536,7 @@ export function hasSessionGradeAccess(
 ): boolean {
   if (!session) return false;
   if (
-    session.role === 'admin' ||
+    hasAdminAccess(session) ||
     session.role === 'extraacademica' ||
     session.role === 'supervisor'
   ) {
@@ -387,6 +550,7 @@ export interface SchoolDatabaseState {
   maestras: Maestra[];
   profesoresExtraacademica?: ProfesorExtraacademica[];
   supervisores?: Supervisor[];
+  administradores?: Administrador[];
   estudiantes: Estudiante[];
   boletas: BoletaInforme[];
   indicadoresBanco?: Partial<Record<GradoEscolar, IndicadorBase[]>>;
@@ -396,6 +560,8 @@ export interface SchoolDatabaseState {
   extraacademicaEvaluaciones?: ExtraacademicaEvaluacionesMap;
   instrumentosEvaluacion?: InstrumentoEvaluacion[];
   auditoriaActualizaciones?: AuditoriaActualizaciones;
+  controlPeriodosLapsos?: ControlPeriodosLapsos;
+  historialPeriodos?: HistorialPeriodoEscolar[];
   plantillaActiva: TemplateDocument;
 }
 

@@ -4,7 +4,9 @@ import {
   BoletaInforme,
   ConfiguracionPlantel,
   Estudiante,
+  GradoEscolar,
   IndicadorVineta,
+  compareEstudiantesByGradoAndName,
   normalizeIndicadorVineta,
 } from '../types/school';
 import {
@@ -722,6 +724,25 @@ export interface BatchBoletaPdfEntry {
   boleta: BoletaInforme;
 }
 
+const ORDERED_GRADE_ZIP_FOLDERS: Record<GradoEscolar, string> = {
+  '1er Nivel': '01 - Educacion Inicial/01 - 1er Nivel/',
+  '2do Nivel': '01 - Educacion Inicial/02 - 2do Nivel/',
+  '3er Nivel': '01 - Educacion Inicial/03 - 3er Nivel/',
+  '1er Grado': '02 - 1er Grado/',
+  '2do Grado': '03 - 2do Grado/',
+  '3er Grado': '04 - 3er Grado/',
+  '4to Grado': '05 - 4to Grado/',
+  '5to Grado': '06 - 5to Grado/',
+  '6to Grado': '07 - 6to Grado/',
+};
+
+export function getOrderedGradeFolderPath(grado: GradoEscolar): string {
+  return (
+    ORDERED_GRADE_ZIP_FOLDERS[grado] ??
+    `${sanitizePdfSegment(grado) || 'Grado'}/`
+  );
+}
+
 export async function downloadBatchBoletasCombinedPdf(
   template: TemplateDocument,
   plantel: ConfiguracionPlantel,
@@ -732,6 +753,10 @@ export async function downloadBatchBoletasCombinedPdf(
   if (entries.length === 0) {
     throw new Error('No hay boletas disponibles para descargar en este alcance.');
   }
+
+  const orderedEntries = [...entries].sort((a, b) =>
+    compareEstudiantesByGradoAndName(a.estudiante, b.estudiante)
+  );
 
   const { widthMm, heightMm } = getPageDimensionsMm(template.page);
   const baseShort = Math.min(widthMm, heightMm);
@@ -744,9 +769,9 @@ export async function downloadBatchBoletasCombinedPdf(
     format: [baseShort, baseLong],
   });
 
-  const total = entries.length;
+  const total = orderedEntries.length;
   for (let idx = 0; idx < total; idx++) {
-    const entry = entries[idx];
+    const entry = orderedEntries[idx];
     if (idx > 0) {
       pdf.addPage([baseShort, baseLong], pageOrientation);
     }
@@ -781,18 +806,22 @@ export async function downloadBatchBoletasZip(
     throw new Error('No hay boletas disponibles para descargar en este alcance.');
   }
 
+  const orderedEntries = [...entries].sort((a, b) =>
+    compareEstudiantesByGradoAndName(a.estudiante, b.estudiante)
+  );
+
   const zip = new JSZip();
   const usedPaths = new Set<string>();
-  const total = entries.length;
+  const total = orderedEntries.length;
 
   for (let idx = 0; idx < total; idx++) {
-    const { estudiante, boleta } = entries[idx];
+    const { estudiante, boleta } = orderedEntries[idx];
     const pdf = buildBoletaPdfDocument(template, plantel, estudiante, boleta);
     const arrayBuffer = pdf.output('arraybuffer');
 
     const baseFile = buildBoletaPdfFilename(estudiante);
     const gradeFolder = groupByGradeFolder
-      ? `${sanitizePdfSegment(estudiante.grado) || 'Grado'}/`
+      ? getOrderedGradeFolderPath(estudiante.grado)
       : '';
 
     let candidatePath = `${gradeFolder}${baseFile}`;

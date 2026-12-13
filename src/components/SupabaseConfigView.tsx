@@ -1,18 +1,20 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Check,
+  CheckCircle2,
   Copy,
   Database,
   Download,
-  RefreshCw,
   ShieldAlert,
   Trash2,
   UploadCloud,
 } from 'lucide-react';
 import {
   SUPABASE_MIGRATION_GRADOS_SQL,
+  SUPABASE_MIGRATION_LAPSOS_HISTORIAL_SQL,
   SUPABASE_SCHEMA_SQL,
 } from '../data/supabaseSchemaSql';
+import { checkLapsosTablesInSupabase } from '../services/supabaseService';
 import { SupabaseConnectionConfig } from '../types/school';
 
 interface SupabaseConfigViewProps {
@@ -28,7 +30,7 @@ interface SupabaseConfigViewProps {
   onTestConnection: () => Promise<{ ok: boolean; message: string }>;
   onPushSeedOrCurrentToSupabase: () => Promise<{ ok: boolean; message: string }>;
   onPullFromSupabase: () => Promise<{ ok: boolean; message: string }>;
-  onResetLocalDemoData: () => void;
+  onDownloadFullBackupJson?: () => void;
   onOpenClearDatabaseModal?: () => void;
 }
 
@@ -40,7 +42,7 @@ export const SupabaseConfigView: React.FC<SupabaseConfigViewProps> = ({
   onTestConnection,
   onPushSeedOrCurrentToSupabase,
   onPullFromSupabase,
-  onResetLocalDemoData,
+  onDownloadFullBackupJson,
   onOpenClearDatabaseModal,
 }) => {
   const [urlInput, setUrlInput] = useState(config.url);
@@ -51,7 +53,45 @@ export const SupabaseConfigView: React.FC<SupabaseConfigViewProps> = ({
   } | null>(null);
   const [busy, setBusy] = useState(false);
   const [copiedSql, setCopiedSql] = useState(false);
+  const [copiedLapsosSql, setCopiedLapsosSql] = useState(false);
   const [copiedFixSql, setCopiedFixSql] = useState(false);
+  const [lapsosTablesStatus, setLapsosTablesStatus] = useState<{
+    checked: boolean;
+    periodosLapsosExists: boolean;
+    boletasLapsosExists: boolean;
+    historialPeriodosExists: boolean;
+  }>({
+    checked: false,
+    periodosLapsosExists: false,
+    boletasLapsosExists: false,
+    historialPeriodosExists: false,
+  });
+
+  useEffect(() => {
+    if (!isConfigured) {
+      setLapsosTablesStatus({
+        checked: false,
+        periodosLapsosExists: false,
+        boletasLapsosExists: false,
+        historialPeriodosExists: false,
+      });
+      return;
+    }
+    let cancelled = false;
+    void checkLapsosTablesInSupabase(config).then((res) => {
+      if (!cancelled && res.ok) {
+        setLapsosTablesStatus({
+          checked: true,
+          periodosLapsosExists: res.periodosLapsosExists,
+          boletasLapsosExists: res.boletasLapsosExists,
+          historialPeriodosExists: res.historialPeriodosExists,
+        });
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [config, isConfigured]);
 
   const handleSaveCreds = (e: React.FormEvent) => {
     e.preventDefault();
@@ -110,23 +150,9 @@ export const SupabaseConfigView: React.FC<SupabaseConfigViewProps> = ({
               Conexión con Supabase y Esquema SQL
             </h1>
             <p className="text-xs text-slate-500 mt-0.5">
-              Conecta tu proyecto Supabase usando su URL y clave pública Anon, o trabaja en modo prueba local y sincroniza cuando estés listo.
+              Conecta tu proyecto Supabase usando su URL y clave pública Anon y sincroniza o consulta tus registros cuando estés listo.
             </p>
           </div>
-          <button
-            type="button"
-            onClick={() => {
-              onResetLocalDemoData();
-              setStatusFeedback({
-                type: 'ok',
-                text: 'Datos de prueba locales restablecidos (Directora Prof. Lcda. Lucibell Medina, 3 maestras y 6 estudiantes).',
-              });
-            }}
-            className="flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white hover:bg-slate-100 border border-slate-200 rounded-lg cursor-pointer whitespace-nowrap"
-          >
-            <RefreshCw className="w-3.5 h-3.5" />
-            <span>Restablecer datos de prueba</span>
-          </button>
         </div>
 
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 sm:gap-6 items-start">
@@ -207,6 +233,17 @@ export const SupabaseConfigView: React.FC<SupabaseConfigViewProps> = ({
               >
                 Cargar registros desde Supabase
               </button>
+
+              {onDownloadFullBackupJson && (
+                <button
+                  type="button"
+                  onClick={onDownloadFullBackupJson}
+                  className="w-full flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-semibold text-emerald-900 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded-lg cursor-pointer"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>Descargar respaldo completo ahora (.json)</span>
+                </button>
+              )}
             </div>
 
             {statusFeedback && (
@@ -294,49 +331,138 @@ export const SupabaseConfigView: React.FC<SupabaseConfigViewProps> = ({
           </div>
 
           {/* Script SQL */}
-          <div className="lg:col-span-7 bg-white border border-slate-200 rounded-xl overflow-hidden flex flex-col">
-            <div className="px-4 sm:px-5 py-3.5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
-              <div>
-                <h2 className="text-sm font-semibold text-slate-900">
-                  Script SQL Inicial (6 tablas + RLS)
-                </h2>
-                <p className="text-[11px] text-slate-500">
-                  Ejecuta este código en SQL Editor dentro de Supabase antes de sincronizar.
-                </p>
+          <div className="lg:col-span-7 space-y-4">
+            <div className="bg-white border border-slate-200 rounded-xl overflow-hidden flex flex-col">
+              <div className="px-4 sm:px-5 py-3.5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h2 className="text-sm font-semibold text-slate-900">
+                      Actualización segura: Lapsos e Historial (3 tablas nuevas)
+                    </h2>
+                    {isConfigured && lapsosTablesStatus.checked && (
+                      <span
+                        className={`inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-semibold rounded-md ${
+                          lapsosTablesStatus.periodosLapsosExists &&
+                          lapsosTablesStatus.boletasLapsosExists &&
+                          lapsosTablesStatus.historialPeriodosExists
+                            ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
+                            : 'bg-amber-50 text-amber-800 border border-amber-200'
+                        }`}
+                      >
+                        <CheckCircle2 className="w-3 h-3" />
+                        {lapsosTablesStatus.periodosLapsosExists &&
+                        lapsosTablesStatus.boletasLapsosExists &&
+                        lapsosTablesStatus.historialPeriodosExists
+                          ? 'Tablas creadas en Supabase'
+                          : 'Pendiente ejecutar en Supabase'}
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-[11px] text-slate-500 mt-0.5">
+                    Usa solo <code className="font-mono-code">CREATE TABLE IF NOT EXISTS</code>. No borra ni modifica ninguno de tus datos reales actuales.
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      try {
+                        await navigator.clipboard.writeText(
+                          SUPABASE_MIGRATION_LAPSOS_HISTORIAL_SQL
+                        );
+                        setCopiedLapsosSql(true);
+                        setTimeout(() => setCopiedLapsosSql(false), 2000);
+                      } catch {
+                        // Clipboard fallback
+                      }
+                    }}
+                    className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white hover:bg-slate-50 border border-slate-200 rounded-md cursor-pointer whitespace-nowrap"
+                  >
+                    {copiedLapsosSql ? (
+                      <>
+                        <Check className="w-3.5 h-3.5 text-emerald-600" />
+                        <span>Copiado</span>
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="w-3.5 h-3.5" />
+                        <span>Copiar migración</span>
+                      </>
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const blob = new Blob(
+                        [SUPABASE_MIGRATION_LAPSOS_HISTORIAL_SQL],
+                        { type: 'text/sql;charset=utf-8' }
+                      );
+                      const url = URL.createObjectURL(blob);
+                      const a = document.createElement('a');
+                      a.href = url;
+                      a.download = 'migracion_lapsos_historial.sql';
+                      a.click();
+                      URL.revokeObjectURL(url);
+                    }}
+                    className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-md cursor-pointer whitespace-nowrap"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    <span>Descargar .sql</span>
+                  </button>
+                </div>
               </div>
-              <div className="flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  onClick={handleCopySql}
-                  className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white hover:bg-slate-50 border border-slate-200 rounded-md cursor-pointer whitespace-nowrap"
-                >
-                  {copiedSql ? (
-                    <>
-                      <Check className="w-3.5 h-3.5 text-emerald-600" />
-                      <span>Copiado</span>
-                    </>
-                  ) : (
-                    <>
-                      <Copy className="w-3.5 h-3.5" />
-                      <span>Copiar SQL</span>
-                    </>
-                  )}
-                </button>
-                <button
-                  type="button"
-                  onClick={handleDownloadSql}
-                  className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-md cursor-pointer whitespace-nowrap"
-                >
-                  <Download className="w-3.5 h-3.5" />
-                  <span>Descargar .sql</span>
-                </button>
+
+              <div className="bg-slate-950 text-slate-100 p-3 sm:p-4 max-h-60 overflow-auto">
+                <pre className="text-[11px] font-mono-code leading-relaxed whitespace-pre">
+                  <code>{SUPABASE_MIGRATION_LAPSOS_HISTORIAL_SQL}</code>
+                </pre>
               </div>
             </div>
 
-            <div className="bg-slate-950 text-slate-100 p-3 sm:p-4 max-h-[500px] overflow-auto">
-              <pre className="text-[11px] font-mono-code leading-relaxed whitespace-pre">
-                <code>{SUPABASE_SCHEMA_SQL}</code>
-              </pre>
+            <div className="bg-white border border-slate-200 rounded-xl overflow-hidden flex flex-col">
+              <div className="px-4 sm:px-5 py-3.5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h2 className="text-sm font-semibold text-slate-900">
+                    Script SQL Completo (9 tablas + RLS)
+                  </h2>
+                  <p className="text-[11px] text-slate-500">
+                    Para instalaciones desde cero en SQL Editor dentro de Supabase.
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={handleCopySql}
+                    className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white hover:bg-slate-50 border border-slate-200 rounded-md cursor-pointer whitespace-nowrap"
+                  >
+                    {copiedSql ? (
+                      <>
+                        <Check className="w-3.5 h-3.5 text-emerald-600" />
+                        <span>Copiado</span>
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="w-3.5 h-3.5" />
+                        <span>Copiar SQL</span>
+                      </>
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleDownloadSql}
+                    className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-md cursor-pointer whitespace-nowrap"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    <span>Descargar .sql</span>
+                  </button>
+                </div>
+              </div>
+
+              <div className="bg-slate-950 text-slate-100 p-3 sm:p-4 max-h-[380px] overflow-auto">
+                <pre className="text-[11px] font-mono-code leading-relaxed whitespace-pre">
+                  <code>{SUPABASE_SCHEMA_SQL}</code>
+                </pre>
+              </div>
             </div>
           </div>
         </div>

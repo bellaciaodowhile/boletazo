@@ -3,8 +3,10 @@ import {
   GradoEscolar,
   UserSession,
   WorkspaceSection,
+  hasAdminAccess,
   hasSessionGradeAccess,
   isMateriaExtraacademica,
+  isSuperAdminSession,
 } from './types/school';
 import type { WorkspaceTab } from './components/HeaderBar';
 
@@ -15,6 +17,7 @@ export const APP_ROUTES = {
   boletasEncabezado: '/boletas/encabezado',
   boletasMiPerfil: '/boletas/mi-perfil',
   todasBoletas: '/todas-las-boletas',
+  lapsosHistorial: '/lapsos-historial',
   indicadores: '/indicadores',
   perfiles: '/perfiles',
   directoraMaestras: '/directora-maestras',
@@ -87,6 +90,7 @@ export type ParsedRoute =
       showTeacherProfilePanel: boolean;
     }
   | { kind: 'todas_boletas' }
+  | { kind: 'lapsos_historial' }
   | {
       kind: 'indicadores';
       grado: GradoEscolar | null;
@@ -178,6 +182,10 @@ export function parseAppRoute(pathname: string): ParsedRoute {
 
   if (cleaned === APP_ROUTES.todasBoletas) {
     return { kind: 'todas_boletas' };
+  }
+
+  if (cleaned === APP_ROUTES.lapsosHistorial) {
+    return { kind: 'lapsos_historial' };
   }
 
   if (cleaned === APP_ROUTES.indicadores) {
@@ -290,6 +298,8 @@ export function getRouteForWorkspace(
       return APP_ROUTES.instrumentos;
     case 'todas_boletas':
       return APP_ROUTES.todasBoletas;
+    case 'lapsos_historial':
+      return APP_ROUTES.lapsosHistorial;
     case 'boletas':
     default:
       return APP_ROUTES.boletas;
@@ -328,6 +338,9 @@ export function sanitizePostLoginRedirect(
     if (parsed.kind === 'extra_indicadores') {
       return parsed.invalidSlug ? APP_ROUTES.extraIndicadores : cleanPath;
     }
+    if (parsed.kind === 'lapsos_historial') {
+      return APP_ROUTES.lapsosHistorial;
+    }
     return APP_ROUTES.extraEvaluar;
   }
 
@@ -336,19 +349,24 @@ export function sanitizePostLoginRedirect(
   }
 
   if (
-    session.role !== 'admin' &&
+    !hasAdminAccess(session) &&
     (parsed.kind === 'directora_maestras' ||
       parsed.kind === 'importar_pdfs' ||
-      parsed.kind === 'instrumentos' ||
       parsed.kind === 'plantilla' ||
-      parsed.kind === 'supabase' ||
       parsed.kind === 'changelog')
   ) {
     return APP_ROUTES.boletas;
   }
 
   if (
-    (session.role === 'admin' || session.role === 'supervisor') &&
+    !isSuperAdminSession(session) &&
+    (parsed.kind === 'instrumentos' || parsed.kind === 'supabase')
+  ) {
+    return APP_ROUTES.boletas;
+  }
+
+  if (
+    (hasAdminAccess(session) || session.role === 'supervisor') &&
     parsed.kind === 'boletas' &&
     parsed.showTeacherProfilePanel
   ) {
@@ -401,6 +419,8 @@ export function getRouteDocumentTitle(
       return 'Estudiantes y Boletas — Boletazo';
     case 'todas_boletas':
       return 'Todas las boletas — Boletazo';
+    case 'lapsos_historial':
+      return 'Lapsos e Historial — Boletazo';
     case 'indicadores':
       return parsed.grado
         ? `Indicadores ${parsed.grado} — Boletazo`
@@ -437,9 +457,34 @@ export function loadStoredSession(): UserSession | null {
       parsed.usuario.trim().length > 0 &&
       typeof parsed.displayName === 'string'
     ) {
-      if (parsed.role === 'admin' || parsed.role === 'teacher') {
+      if (parsed.role === 'superadmin') {
         return {
-          role: parsed.role,
+          role: 'superadmin',
+          displayName: parsed.displayName,
+          usuario: parsed.usuario,
+          grado: null,
+        };
+      }
+      if (parsed.role === 'admin') {
+        if (!parsed.adminId && parsed.displayName === 'Administrador del Plantel') {
+          return {
+            role: 'superadmin',
+            displayName: 'Superadministrador del Plantel',
+            usuario: parsed.usuario,
+            grado: null,
+          };
+        }
+        return {
+          role: 'admin',
+          displayName: parsed.displayName,
+          usuario: parsed.usuario,
+          grado: null,
+          adminId: parsed.adminId,
+        };
+      }
+      if (parsed.role === 'teacher') {
+        return {
+          role: 'teacher',
           displayName: parsed.displayName,
           usuario: parsed.usuario,
           grado: parsed.grado ?? null,
