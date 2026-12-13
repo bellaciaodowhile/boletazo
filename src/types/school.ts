@@ -484,6 +484,7 @@ export type WorkspaceSection =
   | 'boletas'
   | 'todas_boletas'
   | 'indicadores'
+  | 'revision_indicadores'
   | 'lapsos_historial'
   | 'plantel_maestras'
   | 'importar_pdfs'

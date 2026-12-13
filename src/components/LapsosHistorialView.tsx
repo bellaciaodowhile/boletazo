@@ -404,15 +404,15 @@ export const LapsosHistorialView: React.FC<LapsosHistorialViewProps> = ({
       <div className="max-w-7xl w-full mx-auto p-3 sm:p-6 space-y-5">
         {/* Cabecera */}
         <div className="bg-white border border-slate-200 rounded-xl p-4 sm:p-5 flex flex-wrap items-center justify-between gap-4">
-          <div className="flex items-start gap-3">
+          <div className="flex items-start gap-3 min-w-0 flex-1">
             <span className="w-9 h-9 rounded-lg bg-blue-700 text-white flex items-center justify-center shrink-0">
               <Calendar className="w-4 h-4" />
             </span>
-            <div>
+            <div className="min-w-0 flex-1">
               <h1 className="text-base sm:text-lg font-bold text-slate-900">
                 {canManageLapsos ? 'Lapsos e Historial Escolar' : 'Historial Escolar'}
               </h1>
-              <p className="text-xs text-slate-500 mt-0.5">
+              <p className="text-xs text-slate-500 mt-0.5 break-words">
                 Período escolar activo:{' '}
                 <strong className="text-slate-800">
                   {controlPeriodosLapsos.periodoEscolarActual}
@@ -443,7 +443,7 @@ export const LapsosHistorialView: React.FC<LapsosHistorialViewProps> = ({
           </div>
 
           {canManageLapsos ? (
-            <div className="inline-flex items-center gap-1 p-1 bg-slate-100 rounded-lg">
+            <div className="inline-flex flex-wrap items-center gap-1 p-1 bg-slate-100 rounded-lg max-w-full">
               <button
                 type="button"
                 onClick={() => setActiveSubTab('lapsos')}
@@ -453,7 +453,7 @@ export const LapsosHistorialView: React.FC<LapsosHistorialViewProps> = ({
                     : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
-                <Calendar className="w-3.5 h-3.5" />
+                <Calendar className="w-3.5 h-3.5 shrink-0" />
                 <span>Momentos / Lapsos</span>
               </button>
               <button
@@ -465,13 +465,13 @@ export const LapsosHistorialView: React.FC<LapsosHistorialViewProps> = ({
                     : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
-                <History className="w-3.5 h-3.5" />
+                <History className="w-3.5 h-3.5 shrink-0" />
                 <span>Historial por período ({historialPeriodos.length})</span>
               </button>
             </div>
           ) : (
-            <span className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg bg-slate-100 text-slate-700">
-              <History className="w-3.5 h-3.5 text-blue-700" />
+            <span className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg bg-slate-100 text-slate-700 max-w-full">
+              <History className="w-3.5 h-3.5 text-blue-700 shrink-0" />
               <span>Historial por período ({historialPeriodos.length})</span>
             </span>
           )}
@@ -945,18 +945,18 @@ export const LapsosHistorialView: React.FC<LapsosHistorialViewProps> = ({
                   ) : selectedHistoryBoleta ? (
                     <div className="flex flex-col">
                       <div className="px-4 py-3 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 bg-slate-50/60">
-                        <div>
-                          <div className="text-xs font-bold text-slate-900">
+                        <div className="min-w-0 flex-1">
+                          <div className="text-xs font-bold text-slate-900 break-words">
                             {selectedHistoryStudent.nombres}{' '}
                             {selectedHistoryStudent.apellidos}
                           </div>
-                          <div className="text-[11px] text-slate-500">
+                          <div className="text-[11px] text-slate-500 break-words">
                             {selectedHistory.periodoEscolar} · {historyLapso}° Lapso ·{' '}
                             {selectedHistoryStudent.grado} · Docente:{' '}
                             {selectedHistoryBoleta.docenteNombre || '—'}
                           </div>
                         </div>
-                        <div className="flex items-center gap-2">
+                        <div className="flex flex-wrap items-center gap-2 max-w-full">
                           <button
                             type="button"
                             onClick={() =>
@@ -967,9 +967,9 @@ export const LapsosHistorialView: React.FC<LapsosHistorialViewProps> = ({
                                 selectedHistoryBoleta
                               )
                             }
-                            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-lg cursor-pointer"
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-lg max-w-full cursor-pointer"
                           >
-                            <Download className="w-3.5 h-3.5" />
+                            <Download className="w-3.5 h-3.5 shrink-0" />
                             <span>Descargar PDF histórico</span>
                           </button>
                         </div>

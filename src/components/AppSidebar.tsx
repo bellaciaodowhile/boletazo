@@ -3,6 +3,7 @@ import {
   Archive,
   ChevronLeft,
   ChevronRight,
+  ClipboardCheck,
   ClipboardList,
   Database,
   FileText,
@@ -383,6 +384,18 @@ export const AppSidebar: React.FC<AppSidebarProps> = ({
                     }, isMobileDrawer),
                   collapsedDesktop
                 )}
+
+                {(isAdmin || isSupervisor) &&
+                  renderNavButton(
+                    'Revisión de indicadores',
+                    <ClipboardCheck className="w-4 h-4" />,
+                    activeTab === 'boletas' && schoolSection === 'revision_indicadores',
+                    () =>
+                      handleAction(() => {
+                        onSelectSchoolSection('revision_indicadores');
+                      }, isMobileDrawer),
+                    collapsedDesktop
+                  )}
 
                 {renderNavButton(
                   isAdmin || isSupervisor ? 'Lapsos e Historial' : 'Historial escolar',

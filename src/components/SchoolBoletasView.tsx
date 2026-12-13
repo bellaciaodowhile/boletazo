@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowDown,
@@ -397,9 +397,10 @@ const LiteralCheckGroup: React.FC<{
   label: string;
   value: IndicadorNivel | '';
   vineta?: IndicadorVineta;
+  hideVineta?: boolean;
   onChange: (nivel: IndicadorNivel) => void;
   disabled?: boolean;
-}> = ({ label, value, vineta, onChange, disabled = false }) => {
+}> = ({ label, value, vineta, hideVineta = false, onChange, disabled = false }) => {
   return (
     <div className="space-y-1.5">
       <span className="block text-[11px] font-semibold text-slate-700">
@@ -444,11 +445,15 @@ const LiteralCheckGroup: React.FC<{
                       : 'bg-white border-slate-300 text-transparent'
                 }`}
               >
-                <IndicadorVinetaIcon
-                  vineta={vineta}
-                  sizePx={11}
-                  strokeWidth={3}
-                />
+                {hideVineta ? (
+                  <Check className="w-3 h-3 stroke-[3]" />
+                ) : (
+                  <IndicadorVinetaIcon
+                    vineta={vineta}
+                    sizePx={11}
+                    strokeWidth={3}
+                  />
+                )}
               </span>
               <span className="truncate">{nivel}</span>
             </button>
@@ -496,19 +501,23 @@ const AdminAuditInfo: React.FC<{
   const roleLabel = AUDIT_ROLE_LABELS[audit.role] ?? audit.role;
   return (
     <div
-      className={`flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-slate-600 bg-slate-50 border border-slate-200/90 rounded-md px-2.5 py-1 ${className}`}
+      className={`flex flex-wrap items-start justify-between gap-x-3 gap-y-1 text-[11px] leading-snug text-slate-600 bg-slate-50 border border-slate-200/90 rounded-md px-2.5 py-1.5 ${className}`}
     >
-      <Clock className="w-3 h-3 text-slate-500 shrink-0" />
-      <span className="font-medium text-slate-500">{label}:</span>
-      <strong className="font-semibold text-slate-800">{audit.nombre}</strong>
-      <span className="font-mono-code text-[10px] text-slate-500">
-        @{audit.usuario} · {roleLabel}
-      </span>
-      {audit.detalle && (
-        <span className="text-slate-600">· {audit.detalle}</span>
-      )}
+      <div className="flex items-start gap-1.5 min-w-0 flex-1">
+        <Clock className="w-3.5 h-3.5 text-slate-400 shrink-0 mt-0.5" />
+        <p className="min-w-0 break-words">
+          <span className="font-medium text-slate-500">{label}: </span>
+          <strong className="font-semibold text-slate-800">{audit.nombre}</strong>{' '}
+          <span className="font-mono-code text-[10px] text-slate-500">
+            (@{audit.usuario} · {roleLabel})
+          </span>
+          {audit.detalle && (
+            <span className="text-slate-600"> — {audit.detalle}</span>
+          )}
+        </p>
+      </div>
       {formattedDate && (
-        <span className="text-[10px] text-slate-400 tabular-nums ml-auto">
+        <span className="text-[10px] text-slate-400 tabular-nums shrink-0 whitespace-nowrap self-center">
           {formattedDate}
         </span>
       )}
@@ -776,6 +785,24 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
   const [addIndSelectedStudentIds, setAddIndSelectedStudentIds] = useState<string[]>([]);
   const [addIndStudentSearch, setAddIndStudentSearch] = useState('');
   const [addIndFeedback, setAddIndFeedback] = useState<string | null>(null);
+  const [supReviewDirtyIds, setSupReviewDirtyIds] = useState<Record<string, boolean>>({});
+  const [supReviewResetSeed, setSupReviewResetSeed] = useState(0);
+  const handleSupReviewDirtyChange = useCallback(
+    (indicatorId: string, isDirty: boolean) => {
+      setSupReviewDirtyIds((prev) => {
+        const exists = Boolean(prev[indicatorId]);
+        if (exists === isDirty) return prev;
+        const next = { ...prev };
+        if (isDirty) {
+          next[indicatorId] = true;
+        } else {
+          delete next[indicatorId];
+        }
+        return next;
+      });
+    },
+    []
+  );
 
   // Strict confirmation modal state before deleting a student
   const [studentPendingDelete, setStudentPendingDelete] =
@@ -2148,11 +2175,13 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
     setEditIndGradeScopeMap({});
     setIndSaveFeedback({});
     setAddIndFeedback(null);
+    setSupReviewDirtyIds({});
   }, [activeBankGrado, bankAreaMode]);
 
   useEffect(() => {
     setDraggingEvalIndex(null);
     setDragOverEvalIndex(null);
+    setSupReviewDirtyIds({});
     if (!selectedStudent) {
       setQuickIndStudentIds([]);
       return;
@@ -2172,6 +2201,8 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
     setNewIndDesc('');
     setQuickIndDesc('');
     setQuickStudentIndOpen(false);
+    setSupReviewDirtyIds({});
+    setSupReviewResetSeed((v) => v + 1);
     setNewMaestraNombre('');
     setNewMaestraUsuario('');
     setNewExtraNombre('');
@@ -2211,6 +2242,12 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
           cleanNew.length > 65 ? `${cleanNew.slice(0, 65)}...` : cleanNew;
         items.push(`Nuevo indicador escrito sin agregar («${preview}»)`);
       }
+      const supDirtyCount = Object.keys(supReviewDirtyIds).length;
+      if (supDirtyCount > 0) {
+        items.push(
+          `${supDirtyCount} recomendación(es) de supervisión escrita(s) sin guardar en ${activeBankGrado}`
+        );
+      }
     }
 
     if (activeSection === 'boletas') {
@@ -2220,6 +2257,12 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
           cleanQuick.length > 65 ? `${cleanQuick.slice(0, 65)}...` : cleanQuick;
         items.push(
           `Indicador rápido sin agregar para ${selectedStudent ? `${selectedStudent.nombres} ${selectedStudent.apellidos}` : 'el estudiante'} («${preview}»)`
+        );
+      }
+      const supDirtyCount = Object.keys(supReviewDirtyIds).length;
+      if (supDirtyCount > 0) {
+        items.push(
+          `${supDirtyCount} recomendación(es) de supervisión escrita(s) sin guardar`
         );
       }
       if (isSupervisor && selectedStudent && selectedBoleta) {
@@ -2306,6 +2349,7 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
     isSuperAdmin,
     canViewAllGrades,
     editingIndDrafts,
+    supReviewDirtyIds,
     newIndDesc,
     quickStudentIndOpen,
     quickIndDesc,
@@ -3803,9 +3847,9 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
               </button>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-end">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-2.5 items-end">
               {(canViewAllGrades || isMultiGradeTeacher) && (
-                <label className="sm:col-span-2 space-y-1">
+                <label className="lg:col-span-2 space-y-1 min-w-0">
                   <span className="block text-[11px] font-semibold text-blue-950">
                     Aplicar a grado / nivel
                   </span>
@@ -3834,9 +3878,9 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
               )}
 
               <label
-                className={`${
-                  canViewAllGrades || isMultiGradeTeacher ? 'sm:col-span-4' : 'sm:col-span-5'
-                } space-y-1`}
+                className={`sm:col-span-2 ${
+                  canViewAllGrades || isMultiGradeTeacher ? 'lg:col-span-3' : 'lg:col-span-4'
+                } space-y-1 min-w-0`}
               >
                 <span className="block text-[11px] font-semibold text-blue-950">
                   Título / Enunciado de la boleta
@@ -3852,8 +3896,8 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
 
               <label
                 className={`${
-                  canViewAllGrades || isMultiGradeTeacher ? 'sm:col-span-3' : 'sm:col-span-4'
-                } space-y-1`}
+                  canViewAllGrades || isMultiGradeTeacher ? 'lg:col-span-3' : 'lg:col-span-4'
+                } space-y-1 min-w-0`}
               >
                 <span className="block text-[11px] font-semibold text-blue-950">
                   Proyecto de aprendizaje
@@ -3867,7 +3911,7 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
                 />
               </label>
 
-              <label className="sm:col-span-2 space-y-1">
+              <label className="lg:col-span-2 space-y-1 min-w-0">
                 <span className="block text-[11px] font-semibold text-blue-950">
                   Fecha de entrega
                 </span>
@@ -3880,15 +3924,15 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
                 />
               </label>
 
-              <div className="sm:col-span-1 flex justify-end">
+              <div className="sm:col-span-2 lg:col-span-2 flex justify-end">
                 <button
                   type="submit"
                   disabled={isReadOnlyLapso}
-                  className="w-full sm:w-auto flex items-center justify-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 disabled:opacity-45 rounded-md whitespace-nowrap cursor-pointer"
+                  className="w-full lg:w-auto flex items-center justify-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 disabled:opacity-45 rounded-md whitespace-nowrap cursor-pointer"
                 >
                   {headerSaved ? (
                     <>
-                      <Check className="w-3.5 h-3.5" />
+                      <Check className="w-3.5 h-3.5 shrink-0" />
                       <span>Aplicado</span>
                     </>
                   ) : (
@@ -4061,7 +4105,7 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
                 <div className="p-2.5 rounded-lg bg-amber-50/80 border border-amber-200 flex items-center gap-2 text-xs text-amber-950">
                   <ShieldCheck className="w-4 h-4 text-amber-700 shrink-0" />
                   <span>
-                    <strong>Modo Supervisión:</strong> puedes revisar los indicadores de maestras y extraacadémicas. Cualquier modificación o creación solicitará confirmación antes de guardarse.
+                    <strong>Modo Supervisión:</strong> vista simplificada para revisar el indicador, su área y redactar recomendaciones. Para revisar por grado con acordeones, también puedes usar «Revisión de indicadores».
                   </span>
                 </div>
               )}
@@ -4123,7 +4167,7 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
             </div>
 
             {/* Formulario dedicado para añadir indicadores */}
-            {!isReadOnlyLapso && (() => {
+            {!isReadOnlyLapso && !isSupervisor && (() => {
               const resolvedSingleStudentId =
                 addIndSingleStudentId && activeBankStudentMap.has(addIndSingleStudentId)
                   ? addIndSingleStudentId
@@ -4602,11 +4646,12 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
                 ? 0
                 : unifiedGradeIndicators.filter((entry) => entry.kind === 'extra')
                     .length;
-              const isReorderDisabled = bankScopeFilter !== 'all' || isReadOnlyLapso;
+              const isReorderDisabled =
+                bankScopeFilter !== 'all' || isReadOnlyLapso || isSupervisor;
               const indexedIndicators = displayItems
                 .map((entry, origIdx) => ({ entry, origIdx }))
                 .filter(({ entry }) => {
-                  if (bankScopeFilter === 'all') return true;
+                  if (isSupervisor || bankScopeFilter === 'all') return true;
                   if (bankScopeFilter === 'general') {
                     return !Array.isArray(entry.indicator.estudianteIds);
                   }
@@ -4635,15 +4680,17 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
                         )}
                       </div>
                       <span className="text-[11px] text-slate-500">
-                        {isReadOnlyLapso
-                          ? 'Lapso cerrado en modo solo lectura · La edición y el reordenamiento están deshabilitados'
-                          : isReorderDisabled
-                            ? 'Mostrando filtro por alcance · Quita el filtro «Todos» para reordenar'
-                            : extraCountInList > 0
-                              ? 'Arrastra desde el icono lateral o usa las flechas para ordenar (incluye indicadores extraacadémicos en modo solo lectura)'
-                              : 'Arrastra desde el icono lateral o usa las flechas para ordenar'}
+                        {isSupervisor
+                          ? 'Vista clara de revisión · Indicador, área y campo de recomendación'
+                          : isReadOnlyLapso
+                            ? 'Lapso cerrado en modo solo lectura · La edición y el reordenamiento están deshabilitados'
+                            : isReorderDisabled
+                              ? 'Mostrando filtro por alcance · Quita el filtro «Todos» para reordenar'
+                              : extraCountInList > 0
+                                ? 'Arrastra desde el icono lateral o usa las flechas para ordenar (incluye indicadores extraacadémicos en modo solo lectura)'
+                                : 'Arrastra desde el icono lateral o usa las flechas para ordenar'}
                       </span>
-                      {!activeExtraMateria && (
+                      {!activeExtraMateria && !isSupervisor && (
                         <AdminAuditInfo
                           isAdmin={isAdmin}
                           audit={
@@ -4657,7 +4704,7 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
                       )}
                     </div>
 
-                    {!isReadOnlyLapso && activeGradeIndicators.length > 0 && (() => {
+                    {!isReadOnlyLapso && !isSupervisor && activeGradeIndicators.length > 0 && (() => {
                       const firstVineta = normalizeIndicadorVineta(
                         activeGradeIndicators[0]?.vineta
                       );
@@ -4680,7 +4727,7 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
                     })()}
                   </div>
 
-                  {displayItems.length > 0 && (
+                  {displayItems.length > 0 && !isSupervisor && (
                     <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100">
                       <div className="flex flex-wrap items-center gap-1.5">
                         {[
@@ -4750,7 +4797,9 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
 
                   {displayItems.length === 0 ? (
                     <div className="p-6 border border-dashed border-slate-200 rounded-lg text-center text-xs text-slate-500">
-                      Aún no hay indicadores en {activeBankGrado}. Añade el primero usando el formulario de arriba.
+                      {isSupervisor
+                        ? `Aún no hay indicadores registrados en ${activeBankGrado}.`
+                        : `Aún no hay indicadores en ${activeBankGrado}. Añade el primero usando el formulario de arriba.`}
                     </div>
                   ) : indexedIndicators.length === 0 ? (
                     <div className="p-5 border border-dashed border-slate-200 rounded-lg text-center space-y-2">
@@ -4780,6 +4829,61 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
                           const extraTeachers = entry.materia
                             ? extraTeachersByMateria.get(entry.materia) ?? []
                             : [];
+                          if (isSupervisor) {
+                            const hasSavedRec = Boolean(
+                              item.revisionSupervisor?.recomendacion?.trim()
+                            );
+                            return (
+                              <div
+                                key={`extra_${materiaLabel}_${item.id}_${supReviewResetSeed}`}
+                                className={`p-4 border rounded-xl space-y-3 bg-white ${
+                                  hasSavedRec ? 'border-amber-200' : 'border-slate-200'
+                                }`}
+                              >
+                                <div className="flex flex-wrap items-center gap-2 pb-2 border-b border-slate-100">
+                                  <span className="text-xs font-bold text-slate-900 tabular-nums">
+                                    Indicador #{origIdx + 1}
+                                  </span>
+                                  <span className="inline-flex items-center px-2 py-0.5 text-[11px] font-semibold rounded border bg-indigo-50 text-indigo-800 border-indigo-200">
+                                    Área: Extraacadémica · {materiaLabel}
+                                  </span>
+                                  {extraTeachers.length > 0 && (
+                                    <span className="text-[11px] text-slate-500 truncate">
+                                      (Prof. {extraTeachers.join(', ')})
+                                    </span>
+                                  )}
+                                </div>
+
+                                <p className="text-[13px] text-slate-900 leading-relaxed break-words">
+                                  {item.descripcion}
+                                </p>
+
+                                {(onSaveIndicatorSupervisorReview || hasSavedRec) &&
+                                  entry.materia && (
+                                    <IndicatorSupervisorReviewBox
+                                      indicatorId={item.id}
+                                      indicatorText={item.descripcion}
+                                      revision={item.revisionSupervisor}
+                                      sessionRole={session.role}
+                                      isReadOnly={isReadOnlyLapso}
+                                      onDirtyChange={handleSupReviewDirtyChange}
+                                      onSaveSupervisorReview={
+                                        onSaveIndicatorSupervisorReview
+                                          ? (revision) =>
+                                              void onSaveIndicatorSupervisorReview({
+                                                scope: 'extra',
+                                                grado: activeBankGrado,
+                                                indicatorId: item.id,
+                                                materia: entry.materia,
+                                                revision,
+                                              })
+                                          : undefined
+                                      }
+                                    />
+                                  )}
+                              </div>
+                            );
+                          }
                           const currentEstudianteIds = normalizeEstudianteIds(
                             item.estudianteIds
                           );
@@ -5033,6 +5137,65 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
                               activeBankStudentMap.has(id)
                             )
                           : [];
+
+                        if (isSupervisor) {
+                          const supervisorAreaLabel = activeExtraMateria
+                            ? `Extraacadémica · ${activeExtraMateria}`
+                            : item.area?.trim() || 'Sin área';
+                          const hasSavedRec = Boolean(
+                            item.revisionSupervisor?.recomendacion?.trim()
+                          );
+                          return (
+                            <div
+                              key={`${item.id}_${supReviewResetSeed}`}
+                              className={`p-4 border rounded-xl space-y-3 bg-white ${
+                                hasSavedRec ? 'border-amber-200' : 'border-slate-200'
+                              }`}
+                            >
+                              <div className="flex flex-wrap items-center gap-2 pb-2 border-b border-slate-100">
+                                <span className="text-xs font-bold text-slate-900 tabular-nums">
+                                  Indicador #{origIdx + 1}
+                                </span>
+                                <span
+                                  className={`inline-flex items-center px-2 py-0.5 text-[11px] font-semibold rounded border ${
+                                    activeExtraMateria
+                                      ? 'bg-indigo-50 text-indigo-800 border-indigo-200'
+                                      : 'bg-blue-50 text-blue-800 border-blue-200'
+                                  }`}
+                                >
+                                  Área: {supervisorAreaLabel}
+                                </span>
+                              </div>
+
+                              <p className="text-[13px] text-slate-900 leading-relaxed break-words">
+                                {item.descripcion}
+                              </p>
+
+                              {(onSaveIndicatorSupervisorReview || hasSavedRec) && (
+                                <IndicatorSupervisorReviewBox
+                                  indicatorId={item.id}
+                                  indicatorText={item.descripcion}
+                                  revision={item.revisionSupervisor}
+                                  sessionRole={session.role}
+                                  isReadOnly={isReadOnlyLapso}
+                                  onDirtyChange={handleSupReviewDirtyChange}
+                                  onSaveSupervisorReview={
+                                    onSaveIndicatorSupervisorReview
+                                      ? (revision) =>
+                                          void onSaveIndicatorSupervisorReview({
+                                            scope: activeExtraMateria ? 'extra' : 'grade',
+                                            grado: activeBankGrado,
+                                            indicatorId: item.id,
+                                            materia: activeExtraMateria ?? undefined,
+                                            revision,
+                                          })
+                                      : undefined
+                                  }
+                                />
+                              )}
+                            </div>
+                          );
+                        }
 
                         return (
                           <div
@@ -5962,7 +6125,7 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
                 </div>
 
                 <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-end">
-                  <label className="md:col-span-4 block space-y-1">
+                  <label className="md:col-span-6 lg:col-span-4 block space-y-1 min-w-0">
                     <span className="text-xs font-medium text-slate-700">Cargo</span>
                     <input
                       type="text"
@@ -5974,7 +6137,7 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
                     />
                   </label>
 
-                  <label className="md:col-span-5 block space-y-1">
+                  <label className="md:col-span-6 lg:col-span-4 block space-y-1 min-w-0">
                     <span className="text-xs font-medium text-slate-700">
                       Lapso y año escolar
                     </span>
@@ -5989,7 +6152,7 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
                     />
                   </label>
 
-                  <div className="md:col-span-3">
+                  <div className="md:col-span-12 lg:col-span-4">
                     <button
                       type="button"
                       onClick={() => {
@@ -5997,11 +6160,11 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
                         setPlantelSaved(true);
                         setTimeout(() => setPlantelSaved(false), 1800);
                       }}
-                      className="w-full flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-lg cursor-pointer"
+                      className="w-full flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-lg cursor-pointer text-center"
                     >
                       {plantelSaved ? (
                         <>
-                          <Check className="w-3.5 h-3.5" />
+                          <Check className="w-3.5 h-3.5 shrink-0" />
                           <span>Datos actualizados</span>
                         </>
                       ) : (
@@ -6541,8 +6704,8 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
                   </h3>
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-end">
-                  <label className="sm:col-span-5 space-y-1">
+                <div className="grid grid-cols-1 md:grid-cols-12 gap-2.5 items-end">
+                  <label className="md:col-span-5 min-w-0 space-y-1">
                     <span className="block text-[11px] font-medium text-slate-700">
                       Nombre completo
                     </span>
@@ -6571,11 +6734,11 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
                         if (teacherFormFeedback) setTeacherFormFeedback(null);
                       }}
                       placeholder="Ej. María Pérez"
-                      className="w-full px-2.5 py-1.5 text-xs border border-slate-200 rounded-md focus:outline-none focus:border-blue-600"
+                      className="w-full min-w-0 px-2.5 py-1.5 text-xs border border-slate-200 rounded-md focus:outline-none focus:border-blue-600"
                     />
                   </label>
 
-                  <label className="sm:col-span-3 space-y-1">
+                  <label className="md:col-span-3 min-w-0 space-y-1">
                     <span className="block text-[11px] font-medium text-slate-700">
                       Grado / Nivel
                     </span>
@@ -6599,7 +6762,7 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
                           );
                         }
                       }}
-                      className="w-full px-2 py-1.5 text-xs border border-slate-200 rounded-md bg-white"
+                      className="w-full min-w-0 px-2 py-1.5 text-xs border border-slate-200 rounded-md bg-white"
                     >
                       {GRADOS_ESCOLARES.map((g) => (
                         <option key={g} value={g}>
@@ -6609,11 +6772,11 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
                     </select>
                   </label>
 
-                  <label className="sm:col-span-4 space-y-1">
+                  <label className="md:col-span-4 min-w-0 space-y-1">
                     <span className="block text-[11px] font-medium text-slate-700">
                       Usuario de acceso
                     </span>
-                    <div className="flex gap-1.5">
+                    <div className="flex flex-wrap sm:flex-nowrap gap-1.5">
                       <input
                         type="text"
                         value={newMaestraUsuario}
@@ -6623,11 +6786,11 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
                           if (teacherFormFeedback) setTeacherFormFeedback(null);
                         }}
                         placeholder="ej. maria.perez"
-                        className="w-full min-w-0 px-2.5 py-1.5 text-xs font-mono-code border border-slate-200 rounded-md focus:outline-none focus:border-blue-600"
+                        className="w-full min-w-0 flex-1 px-2.5 py-1.5 text-xs font-mono-code border border-slate-200 rounded-md focus:outline-none focus:border-blue-600"
                       />
                       <button
                         type="submit"
-                        className="px-3 py-1.5 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-md cursor-pointer shrink-0"
+                        className="w-full sm:w-auto px-3 py-1.5 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-md cursor-pointer shrink-0 whitespace-nowrap"
                       >
                         Registrar
                       </button>
@@ -6855,8 +7018,8 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
                     </h3>
                   </div>
 
-                  <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-end">
-                    <label className="sm:col-span-5 space-y-1">
+                  <div className="grid grid-cols-1 md:grid-cols-12 gap-2.5 items-end">
+                    <label className="md:col-span-5 space-y-1 min-w-0">
                       <span className="block text-[11px] font-medium text-slate-700">
                         Nombre completo
                       </span>
@@ -6889,7 +7052,7 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
                       />
                     </label>
 
-                    <label className="sm:col-span-3 space-y-1">
+                    <label className="md:col-span-3 space-y-1 min-w-0">
                       <span className="block text-[11px] font-medium text-slate-700">
                         Extraacadémica
                       </span>
@@ -6923,11 +7086,11 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
                       </select>
                     </label>
 
-                    <label className="sm:col-span-4 space-y-1">
+                    <label className="md:col-span-4 space-y-1 min-w-0">
                       <span className="block text-[11px] font-medium text-slate-700">
                         Usuario de acceso
                       </span>
-                      <div className="flex gap-1.5">
+                      <div className="flex flex-wrap sm:flex-nowrap gap-1.5">
                         <input
                           type="text"
                           value={newExtraUsuario}
@@ -6941,7 +7104,7 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
                         />
                         <button
                           type="submit"
-                          className="px-3 py-1.5 text-xs font-semibold text-white bg-indigo-700 hover:bg-indigo-800 rounded-md cursor-pointer shrink-0 whitespace-nowrap"
+                          className="w-full sm:w-auto px-3 py-1.5 text-xs font-semibold text-white bg-indigo-700 hover:bg-indigo-800 rounded-md cursor-pointer shrink-0 whitespace-nowrap"
                         >
                           Registrar
                         </button>
@@ -7168,8 +7331,8 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
                     </h3>
                   </div>
 
-                  <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-end">
-                    <label className="sm:col-span-6 space-y-1">
+                  <div className="grid grid-cols-1 md:grid-cols-12 gap-2.5 items-end">
+                    <label className="md:col-span-6 space-y-1 min-w-0">
                       <span className="block text-[11px] font-medium text-slate-700">
                         Nombre completo
                       </span>
@@ -7201,11 +7364,11 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
                       />
                     </label>
 
-                    <label className="sm:col-span-6 space-y-1">
+                    <label className="md:col-span-6 space-y-1 min-w-0">
                       <span className="block text-[11px] font-medium text-slate-700">
                         Usuario de acceso
                       </span>
-                      <div className="flex gap-1.5">
+                      <div className="flex flex-wrap sm:flex-nowrap gap-1.5">
                         <input
                           type="text"
                           value={newSupUsuario}
@@ -7219,7 +7382,7 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
                         />
                         <button
                           type="submit"
-                          className="px-3 py-1.5 text-xs font-semibold text-white bg-amber-700 hover:bg-amber-800 rounded-md cursor-pointer shrink-0 whitespace-nowrap"
+                          className="w-full sm:w-auto px-3 py-1.5 text-xs font-semibold text-white bg-amber-700 hover:bg-amber-800 rounded-md cursor-pointer shrink-0 whitespace-nowrap"
                         >
                           Registrar
                         </button>
@@ -7446,8 +7609,8 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
                     </h3>
                   </div>
 
-                  <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-end">
-                    <label className="sm:col-span-6 space-y-1">
+                  <div className="grid grid-cols-1 md:grid-cols-12 gap-2.5 items-end">
+                    <label className="md:col-span-6 space-y-1 min-w-0">
                       <span className="block text-[11px] font-medium text-slate-700">
                         Nombre completo
                       </span>
@@ -7479,11 +7642,11 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
                       />
                     </label>
 
-                    <label className="sm:col-span-6 space-y-1">
+                    <label className="md:col-span-6 space-y-1 min-w-0">
                       <span className="block text-[11px] font-medium text-slate-700">
                         Usuario de acceso
                       </span>
-                      <div className="flex gap-1.5">
+                      <div className="flex flex-wrap sm:flex-nowrap gap-1.5">
                         <input
                           type="text"
                           value={newAdmUsuario}
@@ -7497,7 +7660,7 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
                         />
                         <button
                           type="submit"
-                          className="px-3 py-1.5 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-md cursor-pointer shrink-0 whitespace-nowrap"
+                          className="w-full sm:w-auto px-3 py-1.5 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-md cursor-pointer shrink-0 whitespace-nowrap"
                         >
                           Registrar
                         </button>
@@ -7662,7 +7825,7 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
               )}
             </div>
 
-            <div className="flex flex-wrap items-center gap-2 flex-1 sm:flex-initial justify-end">
+            <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto sm:justify-end min-w-0">
               {(canViewAllGrades || isMultiGradeTeacher) && (
                 <select
                   disabled={isReadOnlyLapso}
@@ -7674,7 +7837,7 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
                     setGeneralFechaInput(resolved.fechaEntrega);
                   }}
                   aria-label="Alcance para fecha de entrega general"
-                  className="px-2 py-1 text-xs bg-slate-50 border border-slate-200 rounded-md focus:outline-none focus:border-blue-600 cursor-pointer disabled:opacity-50"
+                  className="max-w-full min-w-0 px-2 py-1 text-xs bg-slate-50 border border-slate-200 rounded-md focus:outline-none focus:border-blue-600 cursor-pointer disabled:opacity-50"
                 >
                   <option value="Todos">
                     {canViewAllGrades ? 'Todos los grados' : 'Todos mis niveles'}
@@ -7722,11 +7885,11 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
               <button
                 type="submit"
                 disabled={isReadOnlyLapso || !generalFechaInput.trim() || generalScopeBoletasCount === 0}
-                className="flex items-center gap-1.5 px-3 py-1 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 disabled:opacity-45 rounded-md whitespace-nowrap cursor-pointer transition-colors"
+                className="flex items-center gap-1.5 px-3 py-1 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 disabled:opacity-45 rounded-md max-w-full whitespace-nowrap cursor-pointer transition-colors"
               >
                 {generalFechaSaved ? (
                   <>
-                    <Check className="w-3.5 h-3.5" />
+                    <Check className="w-3.5 h-3.5 shrink-0" />
                     <span>Aplicada</span>
                   </>
                 ) : (
@@ -7787,45 +7950,46 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
           <div className="flex-1 flex min-h-0 overflow-hidden">
           {/* Columna izquierda: Estudiantes */}
           <aside
-            className={`w-full lg:w-56 xl:w-[268px] 2xl:w-72 bg-white lg:border-r border-slate-200 flex-col shrink-0 ${
+            className={`w-full lg:w-64 xl:w-72 2xl:w-80 bg-white lg:border-r border-slate-200 flex-col shrink-0 min-w-0 overflow-hidden ${
               mobilePane === 'alumnos' ? 'flex' : 'hidden lg:flex'
             }`}
           >
-            <div className="p-3 border-b border-slate-200 space-y-2.5">
-              <div className="flex items-center justify-between gap-2">
-                <h2 className="text-xs font-bold text-slate-900">
+            <div className="p-3 border-b border-slate-200 space-y-2.5 min-w-0">
+              <div className="flex items-center justify-between gap-2 min-w-0">
+                <h2 className="text-xs font-bold text-slate-900 truncate">
                   {canViewAllGrades
                     ? `Estudiantes (${scopedStudents.length})`
                     : isMultiGradeTeacher
                       ? `${isSharedInicialTeacher ? 'Ed. Inicial' : 'Mis Grados'} (${scopedStudents.length})`
                       : `Alumnos · ${session.grado}`}
                 </h2>
-                <div className="flex items-center gap-1.5">
-                  {canTransferStudents && (
-                    <button
-                      type="button"
-                      disabled={isReadOnlyLapso || roleAccessibleStudents.length === 0}
-                      onClick={() => {
-                        setTransferInitialStudent(null);
-                        setTransferModalOpen(true);
-                      }}
-                      title="Transferir uno o varios estudiantes de grado"
-                      className="flex items-center gap-1 px-2 py-1 text-xs font-semibold text-indigo-800 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 disabled:opacity-45 rounded-md cursor-pointer"
-                    >
-                      <ArrowRightLeft className="w-3.5 h-3.5" />
-                      <span>Transferir</span>
-                    </button>
-                  )}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1.5">
+                {canTransferStudents && (
                   <button
                     type="button"
-                    disabled={isReadOnlyLapso}
-                    onClick={() => setShowNewStudentForm(true)}
-                    className="flex items-center gap-1 px-2.5 py-1 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 disabled:opacity-45 rounded-md cursor-pointer"
+                    disabled={isReadOnlyLapso || roleAccessibleStudents.length === 0}
+                    onClick={() => {
+                      setTransferInitialStudent(null);
+                      setTransferModalOpen(true);
+                    }}
+                    title="Transferir uno o varios estudiantes de grado"
+                    className="flex-1 min-w-[100px] inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold text-indigo-800 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 disabled:opacity-45 rounded-md cursor-pointer transition-colors whitespace-nowrap"
                   >
-                    <UserPlus className="w-3.5 h-3.5" />
-                    <span>Agregar</span>
+                    <ArrowRightLeft className="w-3.5 h-3.5 shrink-0" />
+                    <span>Transferir</span>
                   </button>
-                </div>
+                )}
+                <button
+                  type="button"
+                  disabled={isReadOnlyLapso}
+                  onClick={() => setShowNewStudentForm(true)}
+                  className="flex-1 min-w-[120px] inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 disabled:opacity-45 rounded-md cursor-pointer transition-colors whitespace-nowrap"
+                >
+                  <UserPlus className="w-3.5 h-3.5 shrink-0" />
+                  <span>Agregar alumno</span>
+                </button>
               </div>
 
               {(canViewAllGrades || isMultiGradeTeacher) && (
@@ -7847,7 +8011,7 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
                         type="button"
                         title={g}
                         onClick={() => handleSelectGradeFilter(g)}
-                        className={`px-1 py-1 text-[10px] font-semibold rounded transition-colors truncate cursor-pointer ${
+                        className={`min-w-0 px-1 py-1 text-[10px] font-semibold rounded transition-colors truncate cursor-pointer ${
                           gradeFilter === g
                             ? 'bg-white text-slate-900 shadow-xs'
                             : 'text-slate-600 hover:text-slate-900'
@@ -7861,7 +8025,7 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
               )}
 
               {searchQuery.trim() && (
-                <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 bg-blue-50 border border-blue-200 rounded-md text-[11px] text-blue-900">
+                <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 bg-blue-50 border border-blue-200 rounded-md text-[11px] text-blue-900 min-w-0">
                   <span className="truncate">
                     Filtro: <strong>“{searchQuery.trim()}”</strong>
                   </span>
@@ -7879,10 +8043,10 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
                 type="button"
                 disabled={roleAccessibleStudents.length === 0}
                 onClick={openBatchDownloadModal}
-                className="w-full flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold text-blue-800 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-md disabled:opacity-45 cursor-pointer transition-colors"
+                className="w-full min-w-0 flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold text-blue-800 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-md disabled:opacity-45 cursor-pointer transition-colors"
               >
                 <Download className="w-3.5 h-3.5 shrink-0" />
-                <span>
+                <span className="truncate">
                   {canViewAllGrades || isMultiGradeTeacher
                     ? 'Descargar por grado / todas'
                     : `Descargar todas (${roleAccessibleStudents.length})`}
@@ -7907,10 +8071,10 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
                   setVerifyEvalInitialGrado(fallbackGrado);
                   setVerifyEvalOpen(true);
                 }}
-                className="w-full flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded-md disabled:opacity-45 cursor-pointer transition-colors"
+                className="w-full min-w-0 flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded-md disabled:opacity-45 cursor-pointer transition-colors"
               >
                 <ClipboardCheck className="w-3.5 h-3.5 shrink-0" />
-                <span>Verificar evaluación</span>
+                <span className="truncate">Verificar evaluación</span>
               </button>
             </div>
 
@@ -7983,12 +8147,12 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
                   }`}
                 >
                   {/* Cabecera alumno */}
-                  <div className="bg-white border border-slate-200 rounded-xl p-4 flex flex-wrap items-center justify-between gap-3">
-                    <div>
-                      <h2 className="text-base font-bold text-slate-900">
+                  <div className="bg-white border border-slate-200 rounded-xl p-4 space-y-3">
+                    <div className="min-w-0">
+                      <h2 className="text-base font-bold text-slate-900 leading-snug break-words">
                         {selectedStudent.nombres} {selectedStudent.apellidos}
                       </h2>
-                      <p className="text-xs text-slate-500 mt-0.5">
+                      <p className="text-xs text-slate-500 mt-1 leading-relaxed break-words">
                         {selectedStudent.grado} · Representante: {selectedStudent.representante}
                         {canViewAllGrades && (
                           <>
@@ -8001,23 +8165,15 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
                           </>
                         )}
                       </p>
-                      <AdminAuditInfo
-                        isAdmin={isAdmin}
-                        audit={
-                          auditoriaActualizaciones?.boletas?.[selectedStudent.id]
-                        }
-                        label="Última actualización en boleta"
-                        className="mt-2"
-                      />
                     </div>
 
-                    <div className="flex flex-wrap items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-2 pt-2.5 border-t border-slate-100">
                       <button
                         type="button"
                         onClick={() => setExpandedPreviewOpen(true)}
-                        className="lg:hidden flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-md cursor-pointer"
+                        className="lg:hidden inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-white hover:bg-slate-50 border border-slate-200 rounded-md cursor-pointer whitespace-nowrap"
                       >
-                        <Eye className="w-3.5 h-3.5" />
+                        <Eye className="w-3.5 h-3.5 shrink-0" />
                         <span>Ver boleta</span>
                       </button>
 
@@ -8030,9 +8186,9 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
                             setTransferModalOpen(true);
                           }}
                           title="Transferir este estudiante a otro grado"
-                          className="flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-indigo-800 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 disabled:opacity-45 rounded-md cursor-pointer"
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold text-indigo-800 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 disabled:opacity-45 rounded-md cursor-pointer whitespace-nowrap"
                         >
-                          <ArrowRightLeft className="w-3.5 h-3.5" />
+                          <ArrowRightLeft className="w-3.5 h-3.5 shrink-0" />
                           <span>Transferir de grado</span>
                         </button>
                       )}
@@ -8042,12 +8198,20 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
                         disabled={isReadOnlyLapso}
                         onClick={() => openDeleteStudentModal(selectedStudent)}
                         title="Eliminar estudiante"
-                        className="flex items-center gap-1 px-2.5 py-1.5 text-xs text-red-600 hover:bg-red-50 border border-transparent hover:border-red-200 disabled:opacity-45 rounded-md cursor-pointer"
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-red-700 bg-red-50/70 hover:bg-red-100 border border-red-200/80 disabled:opacity-45 rounded-md cursor-pointer whitespace-nowrap sm:ml-auto"
                       >
-                        <Trash2 className="w-3.5 h-3.5" />
+                        <Trash2 className="w-3.5 h-3.5 shrink-0" />
                         <span>Eliminar alumno</span>
                       </button>
                     </div>
+
+                    <AdminAuditInfo
+                      isAdmin={isAdmin}
+                      audit={
+                        auditoriaActualizaciones?.boletas?.[selectedStudent.id]
+                      }
+                      label="Última actualización en boleta"
+                    />
                   </div>
 
                   {/* 1. Datos personales del estudiante */}
@@ -8592,38 +8756,29 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
 
                     return (
                       <section className="bg-white border border-slate-200 rounded-xl p-4 space-y-3.5">
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <div>
+                        <div className="space-y-2.5">
+                          <div className="min-w-0 space-y-1">
                             <div className="flex flex-wrap items-center gap-2">
                               <h3 className="text-xs font-bold text-slate-800">
                                 2. Evaluación de indicadores ({totalIndicadoresCount})
                               </h3>
-                              {hasCustomStudentOrder && (
+                              {hasCustomStudentOrder && !isSupervisor && (
                                 <span className="px-2 py-0.5 text-[10px] font-semibold text-blue-800 bg-blue-50 border border-blue-200 rounded">
                                   Orden personalizado
                                 </span>
                               )}
                             </div>
-                            <p className="text-[11px] text-slate-500">
-                              {totalIndicadoresCount > 1
-                                ? 'Marca el literal que corresponde a este estudiante. Arrastra desde el icono lateral o usa las flechas para ordenar los indicadores de esta boleta.'
-                                : 'Marca el literal que corresponde a este estudiante en cada indicador.'}
+                            <p className="text-[11px] text-slate-500 leading-relaxed">
+                              {isSupervisor
+                                ? 'Revisa cada indicador, su área, la estimación actual y redacta recomendaciones.'
+                                : totalIndicadoresCount > 1
+                                  ? 'Marca el literal que corresponde a este estudiante. Arrastra desde el icono lateral o usa las flechas para ordenar los indicadores de esta boleta.'
+                                  : 'Marca el literal que corresponde a este estudiante en cada indicador.'}
                             </p>
-                            {hasCustomStudentOrder && (
-                              <AdminAuditInfo
-                                isAdmin={isAdmin}
-                                audit={
-                                  auditoriaActualizaciones
-                                    ?.ordenPorEstudiante?.[selectedStudent.id]
-                                }
-                                label="Último ordenamiento en esta boleta"
-                                className="mt-1.5"
-                              />
-                            )}
                           </div>
 
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            {!isReadOnlyLapso && (
+                          <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-slate-100">
+                            {!isReadOnlyLapso && !isSupervisor && (
                               <button
                                 type="button"
                                 onClick={() => {
@@ -8633,13 +8788,13 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
                                   }
                                   setQuickIndFeedback(null);
                                 }}
-                                className={`flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md border whitespace-nowrap cursor-pointer transition-colors ${
+                                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold rounded-md border max-w-full text-left leading-snug cursor-pointer transition-colors ${
                                   quickStudentIndOpen
                                     ? 'bg-indigo-700 text-white border-indigo-700'
                                     : 'text-indigo-800 bg-indigo-50 hover:bg-indigo-100 border-indigo-200'
                                 }`}
                               >
-                                <Plus className="w-3.5 h-3.5" />
+                                <Plus className="w-3.5 h-3.5 shrink-0" />
                                 <span>
                                   Agregar indicador solo para {selectedStudent.nombres.split(' ')[0] || 'este alumno'}
                                 </span>
@@ -8654,9 +8809,9 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
                                   setActiveSection('indicadores');
                                 }
                               }}
-                              className="flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-blue-800 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-md whitespace-nowrap cursor-pointer"
+                              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-blue-800 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-md whitespace-nowrap cursor-pointer"
                             >
-                              <ListChecks className="w-3.5 h-3.5" />
+                              <ListChecks className="w-3.5 h-3.5 shrink-0" />
                               <span>Indicadores del grado</span>
                             </button>
                             <button
@@ -8673,12 +8828,23 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
                                 );
                                 setVerifyEvalOpen(true);
                               }}
-                              className="flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded-md whitespace-nowrap cursor-pointer"
+                              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded-md whitespace-nowrap cursor-pointer"
                             >
-                              <ClipboardCheck className="w-3.5 h-3.5" />
+                              <ClipboardCheck className="w-3.5 h-3.5 shrink-0" />
                               <span>Verificar evaluación</span>
                             </button>
                           </div>
+
+                          {hasCustomStudentOrder && (
+                            <AdminAuditInfo
+                              isAdmin={isAdmin}
+                              audit={
+                                auditoriaActualizaciones
+                                  ?.ordenPorEstudiante?.[selectedStudent.id]
+                              }
+                              label="Último ordenamiento en esta boleta"
+                            />
+                          )}
                         </div>
 
                         {!isReadOnlyLapso && quickStudentIndOpen && (() => {
@@ -8835,9 +9001,9 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
                                         !quickIndDesc.trim() ||
                                         quickIndStudentIds.length === 0
                                       }
-                                      className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold text-white bg-indigo-700 hover:bg-indigo-800 disabled:opacity-45 rounded-lg cursor-pointer"
+                                      className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold text-white bg-indigo-700 hover:bg-indigo-800 disabled:opacity-45 rounded-lg max-w-full text-left leading-snug cursor-pointer"
                                     >
-                                      <Plus className="w-3.5 h-3.5" />
+                                      <Plus className="w-3.5 h-3.5 shrink-0" />
                                       <span>
                                         {quickIndStudentIds.length === 1
                                           ? `Agregar indicador solo para ${firstName}`
@@ -8943,16 +9109,16 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
                               No hay indicadores asignados a este estudiante en {selectedStudent.grado}.
                             </p>
                             <div className="flex flex-wrap items-center justify-center gap-2">
-                              {!isReadOnlyLapso && (
+                              {!isReadOnlyLapso && !isSupervisor && (
                                 <button
                                   type="button"
                                   onClick={() => {
                                     setQuickStudentIndOpen(true);
                                     setQuickIndStudentIds([selectedStudent.id]);
                                   }}
-                                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-indigo-700 hover:bg-indigo-800 rounded-md cursor-pointer"
+                                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-indigo-700 hover:bg-indigo-800 rounded-md max-w-full text-center leading-snug cursor-pointer"
                                 >
-                                  <Plus className="w-3.5 h-3.5" />
+                                  <Plus className="w-3.5 h-3.5 shrink-0" />
                                   <span>
                                     Agregar indicador solo para {selectedStudent.nombres.split(' ')[0] || 'este alumno'}
                                   </span>
@@ -8967,10 +9133,14 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
                                     setActiveSection('indicadores');
                                   }
                                 }}
-                                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-blue-800 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-md cursor-pointer"
+                                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-blue-800 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-md whitespace-nowrap cursor-pointer"
                               >
-                                <ListChecks className="w-3.5 h-3.5" />
-                                <span>Ir al banco de indicadores</span>
+                                <ListChecks className="w-3.5 h-3.5 shrink-0" />
+                                <span>
+                                  {isSupervisor
+                                    ? 'Ir a Indicadores del grado'
+                                    : 'Ir al banco de indicadores'}
+                                </span>
                               </button>
                             </div>
                           </div>
@@ -9017,6 +9187,7 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
                           );
                           const canReorderEval =
                             !isReadOnlyLapso &&
+                            !isSupervisor &&
                             unifiedEvalEntries.length > 1 &&
                             Boolean(onSaveStudentIndicatorsOrder);
                           const reorderEvalIndicators = (
@@ -9133,7 +9304,7 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
                                           <span className="text-[11px] font-medium text-slate-500">
                                             · Área: {ind.area || 'General'}
                                           </span>
-                                          {isSpecific && (
+                                          {isSpecific && !isSupervisor && (
                                             <span className="inline-flex items-center gap-1 px-1.5 py-0.5 text-[10px] font-semibold text-indigo-800 bg-indigo-50 border border-indigo-200 rounded">
                                               <UserCheck className="w-3 h-3 shrink-0" />
                                               <span>
@@ -9145,7 +9316,7 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
                                           )}
                                         </div>
                                         <div className="flex flex-wrap items-center gap-2">
-                                          {!isReadOnlyLapso && isSpecific && bankMatch && (
+                                          {!isReadOnlyLapso && !isSupervisor && isSpecific && bankMatch && (
                                             <button
                                               type="button"
                                               onClick={() =>
@@ -9159,7 +9330,7 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
                                               Quitar
                                             </button>
                                           )}
-                                          {!isReadOnlyLapso && bankMatch && (
+                                          {!isReadOnlyLapso && !isSupervisor && bankMatch && (
                                             <button
                                               type="button"
                                               onClick={() => {
@@ -9237,6 +9408,7 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
                                         label={`Marcar literal para Indicador #${idx + 1}:`}
                                         value={ind.nivel}
                                         vineta={ind.vineta}
+                                        hideVineta={isSupervisor}
                                         disabled={isReadOnlyLapso}
                                         onChange={(nivel) => {
                                           if (!isReadOnlyLapso) {
@@ -9252,11 +9424,13 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
                                         (onSaveIndicatorSupervisorReview ||
                                           Boolean(bankMatch.revisionSupervisor?.recomendacion?.trim())) && (
                                         <IndicatorSupervisorReviewBox
+                                          key={`${ind.id}_${supReviewResetSeed}`}
                                           indicatorId={ind.id}
                                           indicatorText={ind.descripcion}
                                           revision={bankMatch.revisionSupervisor}
                                           sessionRole={session.role}
                                           isReadOnly={isReadOnlyLapso}
+                                          onDirtyChange={handleSupReviewDirtyChange}
                                           onSaveSupervisorReview={
                                             onSaveIndicatorSupervisorReview
                                               ? (revision) =>
@@ -9390,7 +9564,7 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
                                             (Prof. {areaTeachers.join(', ')})
                                           </span>
                                         )}
-                                        {isSpecific && (
+                                        {isSpecific && !isSupervisor && (
                                           <span className="inline-flex items-center gap-1 px-1.5 py-0.5 text-[10px] font-semibold text-indigo-800 bg-indigo-50 border border-indigo-200 rounded">
                                             <UserCheck className="w-3 h-3 shrink-0" />
                                             <span>
@@ -9403,7 +9577,7 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
                                       </div>
 
                                       <div className="flex flex-wrap items-center gap-2">
-                                        {!isReadOnlyLapso && canManageExtraEvaluacion && (
+                                        {!isReadOnlyLapso && !isSupervisor && canManageExtraEvaluacion && (
                                           <button
                                             type="button"
                                             onClick={() => {
@@ -9508,6 +9682,7 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
                                       }
                                       value={nivel}
                                       vineta={vineta}
+                                      hideVineta={isSupervisor}
                                       disabled={!canManageExtraEvaluacion || isReadOnlyLapso}
                                       onChange={(nextNivel) => {
                                         if (isReadOnlyLapso) return;
@@ -9534,11 +9709,13 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
                                     {(onSaveIndicatorSupervisorReview ||
                                       Boolean(ind.revisionSupervisor?.recomendacion?.trim())) && (
                                       <IndicatorSupervisorReviewBox
+                                        key={`${materia}_${ind.id}_${supReviewResetSeed}`}
                                         indicatorId={ind.id}
                                         indicatorText={ind.descripcion}
                                         revision={ind.revisionSupervisor}
                                         sessionRole={session.role}
                                         isReadOnly={isReadOnlyLapso}
+                                        onDirtyChange={handleSupReviewDirtyChange}
                                         onSaveSupervisorReview={
                                           onSaveIndicatorSupervisorReview
                                             ? (revision) =>
@@ -9763,23 +9940,13 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
                   </aside>
                 ) : (
                   <aside
-                    className={`w-full lg:w-[350px] xl:w-[440px] 2xl:w-[510px] lg:border-l border-slate-200 bg-slate-100 flex-col shrink-0 overflow-hidden ${
+                    className={`w-full lg:w-[360px] xl:w-[440px] 2xl:w-[510px] min-w-0 lg:border-l border-slate-200 bg-slate-100 flex-col shrink-0 overflow-hidden ${
                       mobilePane === 'documento' ? 'flex flex-1' : 'hidden lg:flex'
                     }`}
                   >
-                    <div className="bg-white border-b border-slate-200 px-4 py-3 flex flex-wrap items-center justify-between gap-2 shrink-0">
-                      <div className="flex items-center gap-2.5 min-w-0">
-                        <button
-                          type="button"
-                          onClick={() => setPreviewCollapsed(true)}
-                          title="Retraer vista previa"
-                          aria-label="Retraer vista previa"
-                          className="hidden lg:inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-white bg-indigo-600 hover:bg-indigo-700 rounded-md shadow-xs cursor-pointer whitespace-nowrap transition-colors shrink-0"
-                        >
-                          <span>Retraer</span>
-                          <ChevronRight className="w-3.5 h-3.5 stroke-[2.75]" />
-                        </button>
-                        <div className="min-w-0">
+                    <div className="bg-white border-b border-slate-200 px-3 sm:px-4 py-2.5 space-y-2 shrink-0 min-w-0">
+                      <div className="flex items-center justify-between gap-2 min-w-0">
+                        <div className="min-w-0 flex-1">
                           <h3 className="text-xs font-bold text-slate-900 truncate">
                             Vista previa del documento
                           </h3>
@@ -9787,15 +9954,39 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
                             Solo lectura · Actualización en vivo
                           </p>
                         </div>
+
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => setExpandedPreviewOpen(true)}
+                            title="Ampliar documento"
+                            aria-label="Ampliar documento"
+                            className="inline-flex items-center gap-1 px-2 py-1.5 text-xs font-medium text-slate-700 bg-slate-50 hover:bg-slate-100 border border-slate-200 rounded-md cursor-pointer transition-colors"
+                          >
+                            <Maximize2 className="w-3.5 h-3.5 shrink-0" />
+                            <span className="hidden xl:inline">Ampliar</span>
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => setPreviewCollapsed(true)}
+                            title="Retraer vista previa"
+                            aria-label="Retraer vista previa"
+                            className="hidden lg:inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-white bg-indigo-600 hover:bg-indigo-700 rounded-md shadow-xs cursor-pointer whitespace-nowrap transition-colors"
+                          >
+                            <span>Retraer</span>
+                            <ChevronRight className="w-3.5 h-3.5 stroke-[2.75]" />
+                          </button>
+                        </div>
                       </div>
 
-                      <div className="flex flex-wrap items-center gap-1.5">
+                      <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-slate-100">
                         <button
                           type="button"
                           onClick={handleDownloadStudentPdf}
-                          className="flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-md cursor-pointer whitespace-nowrap"
+                          className="flex-1 min-w-[100px] inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-md cursor-pointer whitespace-nowrap"
                         >
-                          <Download className="w-3.5 h-3.5" />
+                          <Download className="w-3.5 h-3.5 shrink-0" />
                           <span>Descargar PDF</span>
                         </button>
 
@@ -9804,9 +9995,9 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
                           disabled={roleAccessibleStudents.length === 0}
                           onClick={openBatchDownloadModal}
                           title="Descargar boletas por grado o todos los grados"
-                          className="flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-blue-800 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-md disabled:opacity-45 cursor-pointer whitespace-nowrap"
+                          className="flex-1 min-w-[92px] inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold text-blue-800 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-md disabled:opacity-45 cursor-pointer whitespace-nowrap"
                         >
-                          <Download className="w-3.5 h-3.5" />
+                          <Download className="w-3.5 h-3.5 shrink-0" />
                           <span>Por grado</span>
                         </button>
 
@@ -9814,19 +10005,10 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
                           type="button"
                           onClick={handleShareStudentBoleta}
                           title="Compartir boleta en PDF"
-                          className="flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-white hover:bg-slate-100 border border-slate-200 rounded-md cursor-pointer whitespace-nowrap"
+                          className="flex-1 min-w-[92px] inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-white hover:bg-slate-100 border border-slate-200 rounded-md cursor-pointer whitespace-nowrap"
                         >
-                          <Share2 className="w-3.5 h-3.5" />
+                          <Share2 className="w-3.5 h-3.5 shrink-0" />
                           <span>Compartir</span>
-                        </button>
-
-                        <button
-                          type="button"
-                          onClick={() => setExpandedPreviewOpen(true)}
-                          title="Ampliar documento"
-                          className="p-1.5 text-slate-600 hover:bg-slate-100 border border-slate-200 rounded-md cursor-pointer"
-                        >
-                          <Maximize2 className="w-3.5 h-3.5" />
                         </button>
                       </div>
                     </div>
@@ -9904,43 +10086,44 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
             className="bg-white border border-slate-200 rounded-xl shadow-xl w-full max-w-4xl max-h-[92vh] flex flex-col overflow-hidden"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="px-5 py-3.5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
-              <div>
-                <h3 className="text-sm font-bold text-slate-900">
+            <div className="px-4 sm:px-5 py-3.5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
+              <div className="min-w-0 flex-1">
+                <h3 className="text-sm font-bold text-slate-900 truncate">
                   Boleta de {selectedStudent.nombres} {selectedStudent.apellidos}
                 </h3>
                 <p className="text-xs text-slate-500">
                   Documento generado solo lectura · {selectedStudent.grado}
                 </p>
               </div>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2 max-w-full">
                 <button
                   type="button"
                   onClick={handleDownloadStudentPdf}
-                  className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-md cursor-pointer"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-md cursor-pointer whitespace-nowrap"
                 >
-                  <Download className="w-3.5 h-3.5" />
+                  <Download className="w-3.5 h-3.5 shrink-0" />
                   <span>Descargar PDF</span>
                 </button>
                 <button
                   type="button"
                   onClick={handleShareStudentBoleta}
-                  className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white hover:bg-slate-50 border border-slate-200 rounded-md cursor-pointer"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white hover:bg-slate-50 border border-slate-200 rounded-md cursor-pointer whitespace-nowrap"
                 >
-                  <Share2 className="w-3.5 h-3.5" />
+                  <Share2 className="w-3.5 h-3.5 shrink-0" />
                   <span>Compartir</span>
                 </button>
                 <button
                   type="button"
                   onClick={() => window.print()}
-                  className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white hover:bg-slate-50 border border-slate-200 rounded-md cursor-pointer"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white hover:bg-slate-50 border border-slate-200 rounded-md cursor-pointer whitespace-nowrap"
                 >
-                  <Printer className="w-3.5 h-3.5" />
+                  <Printer className="w-3.5 h-3.5 shrink-0" />
                   <span>Imprimir</span>
                 </button>
                 <button
                   type="button"
                   onClick={() => setExpandedPreviewOpen(false)}
+                  aria-label="Cerrar vista ampliada"
                   className="p-1.5 text-slate-400 hover:text-slate-700 rounded-md cursor-pointer"
                 >
                   <X className="w-4 h-4" />

@@ -19,6 +19,7 @@ export const APP_ROUTES = {
   todasBoletas: '/todas-las-boletas',
   lapsosHistorial: '/lapsos-historial',
   indicadores: '/indicadores',
+  revisionIndicadores: '/revision-indicadores',
   perfiles: '/perfiles',
   directoraMaestras: '/directora-maestras',
   importarPdfs: '/importar-pdfs',
@@ -96,6 +97,7 @@ export type ParsedRoute =
       grado: GradoEscolar | null;
       invalidSlug: boolean;
     }
+  | { kind: 'revision_indicadores' }
   | { kind: 'directora_maestras' }
   | { kind: 'importar_pdfs' }
   | { kind: 'instrumentos' }
@@ -190,6 +192,10 @@ export function parseAppRoute(pathname: string): ParsedRoute {
 
   if (cleaned === APP_ROUTES.indicadores) {
     return { kind: 'indicadores', grado: null, invalidSlug: false };
+  }
+
+  if (cleaned === APP_ROUTES.revisionIndicadores) {
+    return { kind: 'revision_indicadores' };
   }
 
   if (cleaned.startsWith(`${APP_ROUTES.indicadores}/`)) {
@@ -290,6 +296,8 @@ export function getRouteForWorkspace(
       return getExtraIndicadoresRoute(grado);
     case 'indicadores':
       return getIndicadoresRoute(grado);
+    case 'revision_indicadores':
+      return APP_ROUTES.revisionIndicadores;
     case 'plantel_maestras':
       return APP_ROUTES.perfiles;
     case 'importar_pdfs':
@@ -345,6 +353,14 @@ export function sanitizePostLoginRedirect(
   }
 
   if (parsed.kind === 'extra_evaluar' || parsed.kind === 'extra_indicadores') {
+    return APP_ROUTES.boletas;
+  }
+
+  if (
+    !hasAdminAccess(session) &&
+    session.role !== 'supervisor' &&
+    parsed.kind === 'revision_indicadores'
+  ) {
     return APP_ROUTES.boletas;
   }
 
@@ -425,6 +441,8 @@ export function getRouteDocumentTitle(
       return parsed.grado
         ? `Indicadores ${parsed.grado} — Boletazo`
         : 'Indicadores — Boletazo';
+    case 'revision_indicadores':
+      return 'Revisión de indicadores — Boletazo';
     case 'directora_maestras':
       return 'Perfiles — Boletazo';
     case 'importar_pdfs':

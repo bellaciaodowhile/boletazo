@@ -299,7 +299,7 @@ export const CHANGELOG_ENTRIES: ChangelogEntry[] = [
     stageNumber: '17',
     order: 17,
     title: 'Confirmación de cambios sin guardar al navegar entre módulos y simplificación de orden',
-    periodLabel: 'Versión actual',
+    periodLabel: 'Control de cambios',
     category: 'Interfaz',
     summary:
       'Advertencia preventiva antes de cambiar de módulo, grado o salir sin guardar borradores en Indicadores y formularios activos, junto con la limpieza del control de orden por boleta.',
@@ -307,6 +307,39 @@ export const CHANGELOG_ENTRIES: ChangelogEntry[] = [
       'Nuevo modal de confirmación «Tienes cambios sin guardar» cuando intentas salir de «Indicadores por grado», «Indicadores del grado (Extraacadémica)», «Estudiantes y Boletas», «Encabezado y proyecto», «Mis datos de maestra», «Perfiles» o «Instrumentos (Beta)» con ediciones o textos escritos sin guardar.',
       'Protección extendida al cambiar de módulo desde la barra lateral, seleccionar otro estudiante en el buscador global, cambiar de grado o área dentro de Indicadores o cerrar sesión, detallando qué elementos quedarían sin guardar y ofreciendo «Quedarme y guardar» o «Salir sin guardar».',
       'Eliminación del botón «Usar orden del grado» en las boletas individuales para simplificar la interfaz de edición de indicadores.',
+    ],
+  },
+  {
+    id: 'stage-18',
+    version: 'v0.18',
+    stageNumber: '18',
+    order: 18,
+    title: 'Diseño completamente adaptable y redistribución de tarjetas y barras en boletas',
+    periodLabel: 'Control de cambios',
+    category: 'Interfaz',
+    summary:
+      'Reestructuración de barras laterales, cabecera del estudiante, registro de auditoría, barra de vista previa («Retraer»), formularios y botones dinámicos en todo tamaño de pantalla.',
+    highlights: [
+      'Reorganización de la barra lateral de estudiantes en «Estudiantes y Boletas» para que «Transferir» y «Agregar alumno» siempre queden contenidos dentro del panel sin desbordarse.',
+      'Redistribución limpia de la ficha superior del estudiante (nombre, datos, barra de acciones «Transferir de grado» / «Eliminar alumno» y barra inferior de auditoría) y de la sección de evaluación para evitar saltos o apretones.',
+      'Nueva distribución en dos filas balanceadas de la cabecera de vista previa de la boleta con «Ampliar» y «Retraer» en la esquina superior derecha y los botones de PDF, Por grado y Compartir alineados por debajo.',
+      'Ajuste de grillas y envoltura adaptable en formularios de «Encabezado», «Perfiles», «Lapsos e Historial», «Todas las boletas», «Carga PDF», «Extraacadémicas» y botones dinámicos por alumno.',
+    ],
+  },
+  {
+    id: 'stage-19',
+    version: 'v0.19',
+    stageNumber: '19',
+    order: 19,
+    title: 'Vista limpia de supervisión y nueva pestaña «Revisión de indicadores»',
+    periodLabel: 'Versión actual',
+    category: 'Indicadores',
+    summary:
+      'Simplificación total de la vista de indicadores para Supervisores y nueva pestaña «Revisión de indicadores» con acordeones exclusivos por grado para Supervisores, Administradores y Superadministradores.',
+    highlights: [
+      'Nueva pestaña «Revisión de indicadores» disponible en la barra lateral para Supervisores, Administradores y Superadministradores, organizada por grados en acordeones exclusivos (al abrir un grado se cierra automáticamente el anterior).',
+      'Tarjetas depuradas para el perfil de Supervisor tanto en «Indicadores por grado» como en «Revisión de indicadores» y la evaluación de boletas: muestra únicamente el indicador, su área y el campo de recomendación, ocultando viñetas, asignación de alumnos, formularios de creación y controles de edición.',
+      'Protección contra pérdida de cambios al escribir recomendaciones de supervisión sin guardar antes de cambiar de grado o de módulo.',
     ],
   },
 ];

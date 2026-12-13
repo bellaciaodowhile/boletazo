@@ -22,6 +22,7 @@ import {
 } from './components/LapsosHistorialView';
 import { LapsoSwitchConfirmModal } from './components/LapsoSwitchConfirmModal';
 import { PhpExportModal } from './components/PhpExportModal';
+import { RevisionIndicadoresView } from './components/RevisionIndicadoresView';
 import { SchoolBoletasView } from './components/SchoolBoletasView';
 import { SaveStatusToast, SaveToastState } from './components/SaveStatusToast';
 import { TransferStudentsConfig } from './components/StudentRegisterTransferModals';
@@ -1279,6 +1280,10 @@ export default function App() {
         return 'todas_boletas';
       case 'indicadores':
         return 'indicadores';
+      case 'revision_indicadores':
+        return hasAdminAccess(session) || session.role === 'supervisor'
+          ? 'revision_indicadores'
+          : 'boletas';
       case 'directora_maestras':
         return hasAdminAccess(session) ? 'plantel_maestras' : 'boletas';
       case 'importar_pdfs':
@@ -1396,6 +1401,15 @@ export default function App() {
 
     if (parsedRoute.kind === 'plantilla' && parsedRoute.isLegacyAlias) {
       navigate(APP_ROUTES.plantilla, { replace: true });
+      return;
+    }
+
+    if (
+      !hasAdminAccess(session) &&
+      session.role !== 'supervisor' &&
+      parsedRoute.kind === 'revision_indicadores'
+    ) {
+      navigate(APP_ROUTES.boletas, { replace: true });
       return;
     }
 
@@ -8089,6 +8103,8 @@ export default function App() {
         return 'Todas las boletas';
       case 'indicadores':
         return 'Indicadores por grado';
+      case 'revision_indicadores':
+        return 'Revisión de indicadores';
       case 'lapsos_historial':
         return session.role === 'teacher' || session.role === 'extraacademica'
           ? 'Historial escolar'
@@ -8134,6 +8150,14 @@ export default function App() {
         } else {
           navigate(getExtraEvaluarRoute(targetGrado ?? undefined));
         }
+        return;
+      }
+      if (
+        !hasAdminAccess(session) &&
+        session.role !== 'supervisor' &&
+        sec === 'revision_indicadores'
+      ) {
+        navigate(APP_ROUTES.boletas);
         return;
       }
       if (
@@ -8301,6 +8325,25 @@ export default function App() {
                 hasAdminAccess(session) ? handleStartNewSchoolYear : undefined
               }
             />
+          ) : effectiveTab === 'boletas' &&
+            schoolSection === 'revision_indicadores' &&
+            (hasAdminAccess(session) || session.role === 'supervisor') ? (
+            <RevisionIndicadoresView
+              session={session}
+              maestras={schoolState.maestras}
+              profesoresExtraacademica={schoolState.profesoresExtraacademica ?? []}
+              gradeIndicatorsBank={gradeIndicatorsBank}
+              extraIndicadoresBanco={schoolState.extraacademicaIndicadoresBanco ?? {}}
+              indicadoresOrdenPorGrado={schoolState.indicadoresOrdenPorGrado ?? {}}
+              activeLapso={activeLapso}
+              isReadOnlyLapso={isReadOnlyLapso}
+              onSaveIndicatorSupervisorReview={handleSaveIndicatorSupervisorReview}
+              onUseCorrectionAsIndicator={
+                hasAdminAccess(session) ? handleUseCorrectionAsIndicator : undefined
+              }
+              onReportUnsavedChanges={handleReportUnsavedChanges}
+              onGuardUnsavedAction={runWithUnsavedGuard}
+            />
           ) : session.role === 'extraacademica' ? (
             <ExtraacademicaWorkspaceView
               session={session}
@@ -8361,7 +8404,8 @@ export default function App() {
                   (schoolSection === 'plantel_maestras' ||
                     schoolSection === 'importar_pdfs')) ||
                 (!isSuperAdminSession(session) &&
-                  schoolSection === 'instrumentos_beta')
+                  schoolSection === 'instrumentos_beta') ||
+                schoolSection === 'revision_indicadores'
                   ? 'boletas'
                   : schoolSection
               }

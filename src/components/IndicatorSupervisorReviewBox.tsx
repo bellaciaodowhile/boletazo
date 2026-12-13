@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Check,
   MessageSquareWarning,
@@ -22,6 +22,7 @@ interface IndicatorSupervisorReviewBoxProps {
     nextRevision: RevisionSupervisorIndicador
   ) => void;
   onUseCorrectionAsIndicator?: (correctedText: string) => void;
+  onDirtyChange?: (indicatorId: string, isDirty: boolean) => void;
   compact?: boolean;
 }
 
@@ -35,6 +36,7 @@ export const IndicatorSupervisorReviewBox: React.FC<
   isReadOnly = false,
   onSaveSupervisorReview,
   onUseCorrectionAsIndicator,
+  onDirtyChange,
   compact = false,
 }) => {
   const isSupervisor = sessionRole === 'supervisor';
@@ -57,7 +59,20 @@ export const IndicatorSupervisorReviewBox: React.FC<
 
   const savedNote = (revision?.recomendacion ?? '').trim();
   const hasNote = Boolean(savedNote);
-  const isNoteDirty = draftNote.trim() !== savedNote;
+  const isNoteDirty = canReview && !isReadOnly && draftNote.trim() !== savedNote;
+
+  const onDirtyChangeRef = useRef(onDirtyChange);
+  onDirtyChangeRef.current = onDirtyChange;
+
+  useEffect(() => {
+    onDirtyChangeRef.current?.(indicatorId, isNoteDirty);
+  }, [indicatorId, isNoteDirty]);
+
+  useEffect(() => {
+    return () => {
+      onDirtyChangeRef.current?.(indicatorId, false);
+    };
+  }, [indicatorId]);
 
   // Para docentes / extraacadémicas: solo mostrar si existe una recomendación escrita
   if (!canReview && !hasNote) {

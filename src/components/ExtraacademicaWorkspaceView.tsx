@@ -1054,7 +1054,7 @@ export const ExtraacademicaWorkspaceView: React.FC<
             </div>
           </div>
 
-          <div className="inline-flex rounded-lg bg-slate-100 p-0.5">
+          <div className="inline-flex flex-wrap max-w-full rounded-lg bg-slate-100 p-0.5">
             <button
               type="button"
               onClick={() => onChangeSection('extraacademica_evaluar', activeGrado)}
@@ -1064,7 +1064,7 @@ export const ExtraacademicaWorkspaceView: React.FC<
                   : 'text-slate-600 hover:text-slate-900'
               }`}
             >
-              <Users className="w-3.5 h-3.5" />
+              <Users className="w-3.5 h-3.5 shrink-0" />
               <span>Evaluar estudiantes</span>
             </button>
             <button
@@ -1078,14 +1078,14 @@ export const ExtraacademicaWorkspaceView: React.FC<
                   : 'text-slate-600 hover:text-slate-900'
               }`}
             >
-              <ListChecks className="w-3.5 h-3.5" />
+              <ListChecks className="w-3.5 h-3.5 shrink-0" />
               <span>Indicadores por grado</span>
             </button>
           </div>
         </div>
 
-        <label className="flex items-center gap-2 text-xs">
-          <span className="font-semibold text-slate-600 whitespace-nowrap">
+        <label className="flex items-center gap-2 text-xs w-full sm:w-auto min-w-0">
+          <span className="font-semibold text-slate-600 whitespace-nowrap shrink-0">
             Grado:
           </span>
           <select
@@ -1101,7 +1101,7 @@ export const ExtraacademicaWorkspaceView: React.FC<
               }
             }}
             aria-label="Seleccionar grado escolar"
-            className="px-2.5 py-1.5 text-xs font-semibold text-slate-900 bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-blue-600 cursor-pointer"
+            className="w-full sm:w-auto max-w-full min-w-0 px-2.5 py-1.5 text-xs font-semibold text-slate-900 bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-blue-600 cursor-pointer"
           >
             {GRADOS_ESCOLARES.map((g) => {
               const stCount = estudiantes.filter((e) => e.grado === g).length;
@@ -1173,11 +1173,11 @@ export const ExtraacademicaWorkspaceView: React.FC<
           <div className="max-w-4xl mx-auto space-y-5">
             {/* Cabecera banco de indicadores extraacadémicos */}
             <div className="bg-white border border-slate-200 rounded-xl p-4 sm:p-5 flex flex-wrap items-center justify-between gap-3">
-              <div>
+              <div className="min-w-0 flex-1">
                 <h2 className="text-sm font-bold text-slate-900">
                   Indicadores de {materia} — {activeGrado}
                 </h2>
-                <p className="text-xs text-slate-500 mt-0.5">
+                <p className="text-xs text-slate-500 mt-0.5 break-words">
                   Registra indicadores para todo {activeGrado} o asígnalos únicamente a los estudiantes que selecciones.
                 </p>
               </div>
@@ -1186,7 +1186,7 @@ export const ExtraacademicaWorkspaceView: React.FC<
                 onClick={() =>
                   onChangeSection('extraacademica_evaluar', activeGrado)
                 }
-                className="px-3 py-1.5 text-xs font-semibold text-blue-800 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-md whitespace-nowrap cursor-pointer"
+                className="px-3 py-1.5 text-xs font-semibold text-blue-800 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-md max-w-full text-center leading-snug cursor-pointer"
               >
                 Ir a evaluar {activeGrado}
               </button>
@@ -2747,16 +2747,16 @@ export const ExtraacademicaWorkspaceView: React.FC<
           <div className="flex-1 flex min-h-0 overflow-hidden">
             {/* Lista de estudiantes del grado */}
             <aside
-              className={`w-full lg:w-72 xl:w-80 bg-white lg:border-r border-slate-200 flex-col shrink-0 overflow-hidden ${
+              className={`w-full lg:w-72 xl:w-80 min-w-0 bg-white lg:border-r border-slate-200 flex-col shrink-0 overflow-hidden ${
                 mobilePane === 'alumnos' ? 'flex flex-1 lg:flex-none' : 'hidden lg:flex'
               }`}
             >
-              <div className="p-3 border-b border-slate-200 space-y-2 shrink-0">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-bold text-slate-900">
+              <div className="p-3 border-b border-slate-200 space-y-2 shrink-0 min-w-0">
+                <div className="flex items-center justify-between gap-2 min-w-0">
+                  <span className="text-xs font-bold text-slate-900 truncate">
                     {activeGrado}
                   </span>
-                  <span className="text-[11px] font-medium text-slate-500 tabular-nums">
+                  <span className="text-[11px] font-medium text-slate-500 tabular-nums shrink-0">
                     {filteredGradeStudents.length} estudiante
                     {filteredGradeStudents.length === 1 ? '' : 's'}
                   </span>
@@ -2854,11 +2854,11 @@ export const ExtraacademicaWorkspaceView: React.FC<
                 <div className="max-w-3xl mx-auto space-y-4">
                   {/* Cabecera del alumno */}
                   <div className="bg-white border border-slate-200 rounded-xl p-4 flex flex-wrap items-center justify-between gap-3">
-                    <div>
-                      <h2 className="text-base font-bold text-slate-900">
+                    <div className="min-w-0 flex-1">
+                      <h2 className="text-base font-bold text-slate-900 break-words">
                         {selectedStudent.nombres} {selectedStudent.apellidos}
                       </h2>
-                      <p className="text-xs text-slate-500 mt-0.5">
+                      <p className="text-xs text-slate-500 mt-0.5 break-words">
                         {selectedStudent.grado} · Sección “
                         {selectedStudent.seccion ?? 'A'}” ·{' '}
                         {selectedStudent.tipoCedula ?? 'C.E.'}{' '}
@@ -2866,7 +2866,7 @@ export const ExtraacademicaWorkspaceView: React.FC<
                       </p>
                     </div>
 
-                    <div className="flex flex-wrap items-center gap-1.5">
+                    <div className="flex flex-wrap items-center gap-1.5 max-w-full">
                       {!isReadOnlyLapso && (
                         <button
                           type="button"
@@ -2877,13 +2877,13 @@ export const ExtraacademicaWorkspaceView: React.FC<
                             }
                             setQuickFeedback(null);
                           }}
-                          className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md border whitespace-nowrap cursor-pointer transition-colors ${
+                          className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md border max-w-full text-left leading-snug cursor-pointer transition-colors ${
                             quickOpen
                               ? 'bg-indigo-700 text-white border-indigo-700'
                               : 'text-indigo-800 bg-indigo-50 hover:bg-indigo-100 border-indigo-200'
                           }`}
                         >
-                          <Plus className="w-3.5 h-3.5" />
+                          <Plus className="w-3.5 h-3.5 shrink-0" />
                           <span>
                             Agregar indicador solo para {selectedStudent.nombres.split(' ')[0] || 'este alumno'}
                           </span>
@@ -2898,9 +2898,9 @@ export const ExtraacademicaWorkspaceView: React.FC<
                             selectedStudent.grado
                           )
                         }
-                        className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-blue-800 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-md whitespace-nowrap cursor-pointer"
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-blue-800 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-md max-w-full whitespace-nowrap cursor-pointer"
                       >
-                        <ListChecks className="w-3.5 h-3.5" />
+                        <ListChecks className="w-3.5 h-3.5 shrink-0" />
                         <span>Indicadores de {selectedStudent.grado}</span>
                       </button>
                     </div>
@@ -3055,9 +3055,9 @@ export const ExtraacademicaWorkspaceView: React.FC<
                                   !quickDesc.trim() ||
                                   quickStudentIds.length === 0
                                 }
-                                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold text-white bg-indigo-700 hover:bg-indigo-800 disabled:opacity-45 rounded-lg cursor-pointer"
+                                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold text-white bg-indigo-700 hover:bg-indigo-800 disabled:opacity-45 rounded-lg max-w-full text-left leading-snug cursor-pointer"
                               >
-                                <Plus className="w-3.5 h-3.5" />
+                                <Plus className="w-3.5 h-3.5 shrink-0" />
                                 <span>
                                   {quickStudentIds.length === 1
                                     ? `Agregar indicador solo para ${firstName}`
@@ -3198,9 +3198,9 @@ export const ExtraacademicaWorkspaceView: React.FC<
                                 setQuickOpen(true);
                                 setQuickStudentIds([selectedStudent.id]);
                               }}
-                              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-indigo-700 hover:bg-indigo-800 rounded-md cursor-pointer"
+                              className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-indigo-700 hover:bg-indigo-800 rounded-md max-w-full text-center leading-snug cursor-pointer"
                             >
-                              <Plus className="w-3.5 h-3.5" />
+                              <Plus className="w-3.5 h-3.5 shrink-0" />
                               <span>
                                 Agregar indicador solo para {selectedStudent.nombres.split(' ')[0] || 'este alumno'}
                               </span>
@@ -3214,9 +3214,9 @@ export const ExtraacademicaWorkspaceView: React.FC<
                                 selectedStudent.grado
                               )
                             }
-                            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-blue-800 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-md cursor-pointer"
+                            className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-blue-800 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-md max-w-full text-center leading-snug cursor-pointer"
                           >
-                            <ListChecks className="w-3.5 h-3.5" />
+                            <ListChecks className="w-3.5 h-3.5 shrink-0" />
                             <span>Indicadores de {selectedStudent.grado}</span>
                           </button>
                         </div>

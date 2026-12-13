@@ -83,6 +83,9 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
     if (schoolSection === 'indicadores') {
       return isAdmin || isSupervisor ? 'Indicadores por grado' : 'Indicadores del grado';
     }
+    if (schoolSection === 'revision_indicadores') {
+      return 'Revisión de indicadores';
+    }
     if (schoolSection === 'plantel_maestras') return 'Perfiles';
     if (schoolSection === 'importar_pdfs') return 'Importar PDFs';
     if (schoolSection === 'instrumentos_beta') return 'Instrumentos (Beta)';
