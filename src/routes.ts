@@ -62,6 +62,13 @@ export function getIndicadoresRoute(grado?: GradoEscolar | null): string {
   return `${APP_ROUTES.indicadores}/${GRADO_TO_SLUG[grado]}`;
 }
 
+export function getRevisionIndicadoresRoute(
+  grado?: GradoEscolar | null
+): string {
+  if (!grado) return APP_ROUTES.revisionIndicadores;
+  return `${APP_ROUTES.revisionIndicadores}?grado=${GRADO_TO_SLUG[grado]}`;
+}
+
 export function getExtraEvaluarRoute(
   grado?: GradoEscolar | null,
   studentId?: string | null

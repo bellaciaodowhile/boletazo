@@ -22,6 +22,7 @@ interface IndicatorSupervisorReviewBoxProps {
     nextRevision: RevisionSupervisorIndicador
   ) => void;
   onUseCorrectionAsIndicator?: (correctedText: string) => void;
+  onAcceptRecommendation?: () => void;
   onDirtyChange?: (indicatorId: string, isDirty: boolean) => void;
   compact?: boolean;
 }
@@ -36,6 +37,7 @@ export const IndicatorSupervisorReviewBox: React.FC<
   isReadOnly = false,
   onSaveSupervisorReview,
   onUseCorrectionAsIndicator,
+  onAcceptRecommendation,
   onDirtyChange,
   compact = false,
 }) => {
@@ -192,18 +194,32 @@ export const IndicatorSupervisorReviewBox: React.FC<
           )}
         </div>
 
-        {hasNote && canApplyCorrection && !isReadOnly && !applyingPreview && (
-          <button
-            type="button"
-            onClick={() => {
-              setEditableCorrection(revision?.recomendacion ?? '');
-              setApplyingPreview(true);
-            }}
-            className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-md cursor-pointer transition-colors"
-          >
-            <Sparkles className="w-3 h-3" />
-            <span>Usar corrección como indicador</span>
-          </button>
+        {hasNote && !isReadOnly && !applyingPreview && (
+          <div className="flex flex-wrap items-center gap-1.5">
+            {onAcceptRecommendation && (
+              <button
+                type="button"
+                onClick={onAcceptRecommendation}
+                className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-md cursor-pointer transition-colors"
+              >
+                <Check className="w-3 h-3" />
+                <span>Aceptar recomendación</span>
+              </button>
+            )}
+            {canApplyCorrection && (
+              <button
+                type="button"
+                onClick={() => {
+                  setEditableCorrection(revision?.recomendacion ?? '');
+                  setApplyingPreview(true);
+                }}
+                className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-md cursor-pointer transition-colors"
+              >
+                <Sparkles className="w-3 h-3" />
+                <span>Usar corrección como indicador</span>
+              </button>
+            )}
+          </div>
         )}
       </div>
 

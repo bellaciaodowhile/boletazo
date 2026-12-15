@@ -39,6 +39,7 @@ import {
   matchesStudentGlobalSearch,
   normalizeEstudianteIds,
   normalizeIndicadorVineta,
+  normalizeSearchText,
 } from '../types/school';
 import { AutoGrowTextarea, stripTextareaLineBreaks } from './AutoGrowTextarea';
 import { IndicatorSpellCheckBar } from './IndicatorSpellCheckBar';
@@ -106,6 +107,11 @@ interface ExtraacademicaWorkspaceViewProps {
     indicatorId: string;
     materia: MateriaExtraacademica;
     correctedText: string;
+  }) => Promise<void> | void;
+  onAcceptExtraRecommendation?: (params: {
+    grado: GradoEscolar;
+    indicatorId: string;
+    materia: MateriaExtraacademica;
   }) => Promise<void> | void;
   supabaseSyncError?: string | null;
   onDismissSupabaseSyncError?: () => void;
@@ -235,6 +241,7 @@ export const ExtraacademicaWorkspaceView: React.FC<
   isActiveLapsoClosed = false,
   isReadOnlyLapso = false,
   onUseExtraCorrectionAsIndicator,
+  onAcceptExtraRecommendation,
   supabaseSyncError,
   onDismissSupabaseSyncError,
   onReportUnsavedChanges,
@@ -363,6 +370,7 @@ export const ExtraacademicaWorkspaceView: React.FC<
   const [addIndFeedback, setAddIndFeedback] = useState<string | null>(null);
 
   const [bankScopeFilter, setBankScopeFilter] = useState<string>('all');
+  const [bankIndSearch, setBankIndSearch] = useState('');
   const [expandedAssignIndId, setExpandedAssignIndId] = useState<string | null>(
     null
   );
@@ -418,6 +426,7 @@ export const ExtraacademicaWorkspaceView: React.FC<
     setAddIndSelectedStudentIds([]);
     setAddIndStudentSearch('');
     setBankScopeFilter('all');
+    setBankIndSearch('');
     setExpandedAssignIndId(null);
     setExpandedGradesIndId(null);
     setAssignIndStudentSearch('');
@@ -1671,9 +1680,9 @@ export const ExtraacademicaWorkspaceView: React.FC<
                   <span className="text-[11px] text-slate-500">
                     {isReadOnlyLapso
                       ? 'Lapso cerrado en modo solo lectura'
-                      : bankScopeFilter === 'all'
+                      : bankScopeFilter === 'all' && !bankIndSearch.trim()
                         ? 'Arrastra desde el icono lateral o usa las flechas para ordenar'
-                        : 'Mostrando filtro por alcance · Vuelve a «Todos» para reordenar'}
+                        : 'Mostrando resultados filtrados · Limpia la búsqueda y vuelve a «Todos» para reordenar'}
                   </span>
                 </div>
 
@@ -1703,75 +1712,89 @@ export const ExtraacademicaWorkspaceView: React.FC<
               </div>
 
               {activeGradeIndicators.length > 0 && (
-                <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100">
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    {[
-                      {
-                        id: 'all',
-                        label: `Todos (${activeGradeIndicators.length})`,
-                      },
-                      {
-                        id: 'general',
-                        label: `Todo el grado (${
-                          activeGradeIndicators.filter(
-                            (it) => !Array.isArray(it.estudianteIds)
-                          ).length
-                        })`,
-                      },
-                      {
-                        id: 'specific',
-                        label: `Por alumno (${
-                          activeGradeIndicators.filter((it) =>
-                            Array.isArray(it.estudianteIds)
-                          ).length
-                        })`,
-                      },
-                    ].map((tab) => {
-                      const active = bankScopeFilter === tab.id;
-                      return (
-                        <button
-                          key={tab.id}
-                          type="button"
-                          onClick={() => setBankScopeFilter(tab.id)}
-                          className={`px-2.5 py-1 text-[11px] font-semibold rounded-md border transition-colors cursor-pointer ${
-                            active
-                              ? 'bg-blue-700 text-white border-blue-700'
-                              : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
-                          }`}
-                        >
-                          {tab.label}
-                        </button>
-                      );
-                    })}
+                <div className="space-y-2.5 pt-2 border-t border-slate-100">
+                  <div className="relative w-full">
+                    <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <input
+                      type="search"
+                      value={bankIndSearch}
+                      onChange={(e) => setBankIndSearch(e.target.value)}
+                      placeholder="Buscar indicador por texto, área, número o recomendación..."
+                      aria-label="Buscar indicadores"
+                      className="w-full pl-8 pr-3 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-lg focus:bg-white focus:outline-none focus:border-blue-600"
+                    />
                   </div>
 
-                  {gradeStudents.length > 0 && (
-                    <label className="flex items-center gap-1.5 text-[11px] text-slate-600">
-                      <span className="font-medium whitespace-nowrap">
-                        Ver de alumno:
-                      </span>
-                      <select
-                        value={
-                          bankScopeFilter !== 'all' &&
-                          bankScopeFilter !== 'general' &&
-                          bankScopeFilter !== 'specific'
-                            ? bankScopeFilter
-                            : ''
-                        }
-                        onChange={(e) =>
-                          setBankScopeFilter(e.target.value || 'all')
-                        }
-                        className="px-2 py-1 text-[11px] font-medium bg-white border border-slate-200 rounded-md focus:outline-none focus:border-blue-600 max-w-[220px]"
-                      >
-                        <option value="">Todos los alumnos</option>
-                        {gradeStudents.map((st) => (
-                          <option key={st.id} value={st.id}>
-                            {st.nombres} {st.apellidos}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
-                  )}
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {[
+                        {
+                          id: 'all',
+                          label: `Todos (${activeGradeIndicators.length})`,
+                        },
+                        {
+                          id: 'general',
+                          label: `Todo el grado (${
+                            activeGradeIndicators.filter(
+                              (it) => !Array.isArray(it.estudianteIds)
+                            ).length
+                          })`,
+                        },
+                        {
+                          id: 'specific',
+                          label: `Por alumno (${
+                            activeGradeIndicators.filter((it) =>
+                              Array.isArray(it.estudianteIds)
+                            ).length
+                          })`,
+                        },
+                      ].map((tab) => {
+                        const active = bankScopeFilter === tab.id;
+                        return (
+                          <button
+                            key={tab.id}
+                            type="button"
+                            onClick={() => setBankScopeFilter(tab.id)}
+                            className={`px-2.5 py-1 text-[11px] font-semibold rounded-md border transition-colors cursor-pointer ${
+                              active
+                                ? 'bg-blue-700 text-white border-blue-700'
+                                : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
+                            }`}
+                          >
+                            {tab.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    {gradeStudents.length > 0 && (
+                      <label className="flex items-center gap-1.5 text-[11px] text-slate-600">
+                        <span className="font-medium whitespace-nowrap">
+                          Ver de alumno:
+                        </span>
+                        <select
+                          value={
+                            bankScopeFilter !== 'all' &&
+                            bankScopeFilter !== 'general' &&
+                            bankScopeFilter !== 'specific'
+                              ? bankScopeFilter
+                              : ''
+                          }
+                          onChange={(e) =>
+                            setBankScopeFilter(e.target.value || 'all')
+                          }
+                          className="px-2 py-1 text-[11px] font-medium bg-white border border-slate-200 rounded-md focus:outline-none focus:border-blue-600 max-w-[220px]"
+                        >
+                          <option value="">Todos los alumnos</option>
+                          {gradeStudents.map((st) => (
+                            <option key={st.id} value={st.id}>
+                              {st.nombres} {st.apellidos}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                    )}
+                  </div>
                 </div>
               )}
 
@@ -1781,24 +1804,54 @@ export const ExtraacademicaWorkspaceView: React.FC<
                 </div>
               ) : (
                 (() => {
-                  const canReorder = !isReadOnlyLapso && bankScopeFilter === 'all';
+                  const normalizedSearch = normalizeSearchText(bankIndSearch);
+                  const canReorder =
+                    !isReadOnlyLapso &&
+                    bankScopeFilter === 'all' &&
+                    normalizedSearch.length === 0;
                   const visibleItems = activeGradeIndicators
                     .map((item, origIdx) => ({ item, origIdx }))
-                    .filter(({ item }) => {
-                      if (bankScopeFilter === 'all') return true;
-                      if (bankScopeFilter === 'general') {
-                        return !Array.isArray(item.estudianteIds);
+                    .filter(({ item, origIdx }) => {
+                      if (bankScopeFilter !== 'all') {
+                        if (bankScopeFilter === 'general') {
+                          if (Array.isArray(item.estudianteIds)) return false;
+                        } else if (bankScopeFilter === 'specific') {
+                          if (!Array.isArray(item.estudianteIds)) return false;
+                        } else if (
+                          !doesIndicatorApplyToStudent(item, bankScopeFilter)
+                        ) {
+                          return false;
+                        }
                       }
-                      if (bankScopeFilter === 'specific') {
-                        return Array.isArray(item.estudianteIds);
+
+                      if (normalizedSearch) {
+                        const recText =
+                          item.revisionSupervisor?.recomendacion ?? '';
+                        const haystack = normalizeSearchText(
+                          `#${origIdx + 1} indicador ${origIdx + 1} ${item.area || materia} ${item.descripcion} ${recText}`
+                        );
+                        if (!haystack.includes(normalizedSearch)) return false;
                       }
-                      return doesIndicatorApplyToStudent(item, bankScopeFilter);
+
+                      return true;
                     });
 
                   if (visibleItems.length === 0) {
                     return (
-                      <div className="p-6 border border-dashed border-slate-200 rounded-lg text-center text-xs text-slate-500">
-                        No hay indicadores de {materia} que coincidan con este filtro.
+                      <div className="p-6 border border-dashed border-slate-200 rounded-lg text-center space-y-2">
+                        <p className="text-xs text-slate-500">
+                          No hay indicadores de {materia} que coincidan con {normalizedSearch ? `«${bankIndSearch.trim()}»` : 'este filtro'}.
+                        </p>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setBankScopeFilter('all');
+                            setBankIndSearch('');
+                          }}
+                          className="px-3 py-1.5 text-xs font-semibold text-blue-700 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-md cursor-pointer"
+                        >
+                          Ver todos los indicadores
+                        </button>
                       </div>
                     );
                   }
@@ -2701,6 +2754,16 @@ export const ExtraacademicaWorkspaceView: React.FC<
                                         })
                                     : undefined
                                 }
+                                onAcceptRecommendation={
+                                  onAcceptExtraRecommendation
+                                    ? () =>
+                                        void onAcceptExtraRecommendation({
+                                          grado: activeGrado,
+                                          indicatorId: item.id,
+                                          materia,
+                                        })
+                                    : undefined
+                                }
                               />
                             )}
                           </div>
@@ -3373,6 +3436,16 @@ export const ExtraacademicaWorkspaceView: React.FC<
                                             indicatorId: ind.id,
                                             materia,
                                             correctedText,
+                                          })
+                                      : undefined
+                                  }
+                                  onAcceptRecommendation={
+                                    onAcceptExtraRecommendation
+                                      ? () =>
+                                          void onAcceptExtraRecommendation({
+                                            grado: selectedStudent.grado,
+                                            indicatorId: ind.id,
+                                            materia,
                                           })
                                       : undefined
                                   }

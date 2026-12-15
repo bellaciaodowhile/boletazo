@@ -332,7 +332,7 @@ export const CHANGELOG_ENTRIES: ChangelogEntry[] = [
     stageNumber: '19',
     order: 19,
     title: 'Vista limpia de supervisión y nueva pestaña «Revisión de indicadores»',
-    periodLabel: 'Versión actual',
+    periodLabel: 'Control de cambios',
     category: 'Indicadores',
     summary:
       'Simplificación total de la vista de indicadores para Supervisores y nueva pestaña «Revisión de indicadores» con acordeones exclusivos por grado para Supervisores, Administradores y Superadministradores.',
@@ -340,6 +340,39 @@ export const CHANGELOG_ENTRIES: ChangelogEntry[] = [
       'Nueva pestaña «Revisión de indicadores» disponible en la barra lateral para Supervisores, Administradores y Superadministradores, organizada por grados en acordeones exclusivos (al abrir un grado se cierra automáticamente el anterior).',
       'Tarjetas depuradas para el perfil de Supervisor tanto en «Indicadores por grado» como en «Revisión de indicadores» y la evaluación de boletas: muestra únicamente el indicador, su área y el campo de recomendación, ocultando viñetas, asignación de alumnos, formularios de creación y controles de edición.',
       'Protección contra pérdida de cambios al escribir recomendaciones de supervisión sin guardar antes de cambiar de grado o de módulo.',
+    ],
+  },
+  {
+    id: 'stage-20',
+    version: 'v0.20',
+    stageNumber: '20',
+    order: 20,
+    title: 'Buscador en indicadores, campanita de notificaciones para maestras y mejora móvil en Verificar evaluación',
+    periodLabel: 'Control de cambios',
+    category: 'Interfaz',
+    summary:
+      'Buscador en tiempo real en los módulos de indicadores, sistema de notificaciones con campanita y contador para que las maestras revisen y acepten recomendaciones, y corrección móvil completa de «Verificar evaluación».',
+    highlights: [
+      'Nuevo buscador en tiempo real dentro de «Indicadores por grado» e «Indicadores del grado (Extraacadémica)» para filtrar por texto del indicador, área, número o recomendación de supervisión.',
+      'Nueva campanita de notificaciones con contador numérico en la cabecera de maestras de aula y extraacadémicas que agrupa todas las recomendaciones pendientes de supervisión.',
+      'Botón «Aceptar recomendación» tanto en el panel de la campanita como en cada tarjeta de indicador para confirmar la recomendación y retirarla de las notificaciones pendientes.',
+      'Rediseño responsivo del modal «Verificar evaluación» para pantallas pequeñas: hoja completa en móviles, barras de filtros y buscador adaptables, resumen en cuadrícula 2×2 sin cortes y filas con botones a ancho completo.',
+    ],
+  },
+  {
+    id: 'stage-21',
+    version: 'v0.21',
+    stageNumber: '21',
+    order: 21,
+    title: 'Campanita de notificaciones extendida para Supervisores, Administradores y Superadministradores',
+    periodLabel: 'Versión actual',
+    category: 'Indicadores',
+    summary:
+      'Los perfiles de Supervisor, Administrador y Superadministrador ahora reciben en su campanita las mismas recomendaciones escritas a maestras de aula y extraacadémicas.',
+    highlights: [
+      'Campanita activa en la cabecera para Supervisores, Administradores y Superadministradores con el conteo de recomendaciones nuevas sin revisar.',
+      'Cada notificación detalla el grado, área (incluidas materias extraacadémicas), la maestra destinataria, el indicador, la recomendación y quién la redactó.',
+      'Botón «Marcar como vista» (individual y «Marcar vistas» global) por usuario para limpiar el contador personal sin borrar la recomendación pendiente para la maestra, y enlace directo «Ir a revisión» que abre el grado en «Revisión de indicadores».',
     ],
   },
 ];

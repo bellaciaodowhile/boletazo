@@ -80,6 +80,7 @@ import {
   matchesStudentGlobalSearch,
   normalizeEstudianteIds,
   normalizeIndicadorVineta,
+  normalizeSearchText,
 } from '../types/school';
 import { TemplateDocument } from '../types/template';
 import {
@@ -337,6 +338,12 @@ interface SchoolBoletasViewProps {
     indicatorId: string;
     materia?: MateriaExtraacademica;
     correctedText: string;
+  }) => Promise<void> | void;
+  onAcceptIndicatorRecommendation?: (params: {
+    scope: 'grade' | 'extra';
+    grado: GradoEscolar;
+    indicatorId: string;
+    materia?: MateriaExtraacademica;
   }) => Promise<void> | void;
   auditoriaActualizaciones?: AuditoriaActualizaciones;
   onReportUnsavedChanges?: (state: UnsavedModuleChanges | null) => void;
@@ -603,6 +610,7 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
   onTransferStudents,
   onSaveIndicatorSupervisorReview,
   onUseCorrectionAsIndicator,
+  onAcceptIndicatorRecommendation,
   auditoriaActualizaciones,
   onReportUnsavedChanges,
   onGuardUnsavedAction,
@@ -857,6 +865,7 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
   const [expandedAssignIndId, setExpandedAssignIndId] = useState<string | null>(null);
   const [assignIndStudentSearch, setAssignIndStudentSearch] = useState('');
   const [bankScopeFilter, setBankScopeFilter] = useState<string>('all');
+  const [bankIndSearch, setBankIndSearch] = useState('');
   const [savingIndId, setSavingIndId] = useState<string | null>(null);
   const [indSaveFeedback, setIndSaveFeedback] = useState<
     Record<string, { type: 'ok' | 'error'; text: string }>
@@ -2168,6 +2177,7 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
     setAddIndSelectedStudentIds([]);
     setAddIndStudentSearch('');
     setBankScopeFilter('all');
+    setBankIndSearch('');
     setExpandedAssignIndId(null);
     setExpandedGradesIndId(null);
     setAssignIndStudentSearch('');
@@ -4646,22 +4656,41 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
                 ? 0
                 : unifiedGradeIndicators.filter((entry) => entry.kind === 'extra')
                     .length;
+              const normalizedBankSearch = normalizeSearchText(bankIndSearch);
               const isReorderDisabled =
-                bankScopeFilter !== 'all' || isReadOnlyLapso || isSupervisor;
+                bankScopeFilter !== 'all' ||
+                normalizedBankSearch.length > 0 ||
+                isReadOnlyLapso ||
+                isSupervisor;
               const indexedIndicators = displayItems
                 .map((entry, origIdx) => ({ entry, origIdx }))
-                .filter(({ entry }) => {
-                  if (isSupervisor || bankScopeFilter === 'all') return true;
-                  if (bankScopeFilter === 'general') {
-                    return !Array.isArray(entry.indicator.estudianteIds);
+                .filter(({ entry, origIdx }) => {
+                  if (!isSupervisor && bankScopeFilter !== 'all') {
+                    if (bankScopeFilter === 'general') {
+                      if (Array.isArray(entry.indicator.estudianteIds)) return false;
+                    } else if (bankScopeFilter === 'specific') {
+                      if (!Array.isArray(entry.indicator.estudianteIds)) return false;
+                    } else if (
+                      !doesIndicatorApplyToStudent(entry.indicator, bankScopeFilter)
+                    ) {
+                      return false;
+                    }
                   }
-                  if (bankScopeFilter === 'specific') {
-                    return Array.isArray(entry.indicator.estudianteIds);
+
+                  if (normalizedBankSearch) {
+                    const areaText =
+                      entry.kind === 'extra'
+                        ? `extraacademica ${entry.materia ?? ''}`
+                        : entry.indicator.area || 'general';
+                    const recText =
+                      entry.indicator.revisionSupervisor?.recomendacion ?? '';
+                    const haystack = normalizeSearchText(
+                      `#${origIdx + 1} indicador ${origIdx + 1} ${areaText} ${entry.indicator.descripcion} ${recText}`
+                    );
+                    if (!haystack.includes(normalizedBankSearch)) return false;
                   }
-                  return doesIndicatorApplyToStudent(
-                    entry.indicator,
-                    bankScopeFilter
-                  );
+
+                  return true;
                 });
 
               return (
@@ -4685,7 +4714,7 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
                           : isReadOnlyLapso
                             ? 'Lapso cerrado en modo solo lectura · La edición y el reordenamiento están deshabilitados'
                             : isReorderDisabled
-                              ? 'Mostrando filtro por alcance · Quita el filtro «Todos» para reordenar'
+                              ? 'Mostrando resultados filtrados · Limpia la búsqueda y vuelve a «Todos» para reordenar'
                               : extraCountInList > 0
                                 ? 'Arrastra desde el icono lateral o usa las flechas para ordenar (incluye indicadores extraacadémicos en modo solo lectura)'
                                 : 'Arrastra desde el icono lateral o usa las flechas para ordenar'}
@@ -4727,70 +4756,86 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
                     })()}
                   </div>
 
-                  {displayItems.length > 0 && !isSupervisor && (
-                    <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100">
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        {[
-                          { id: 'all', label: `Todos (${displayItems.length})` },
-                          {
-                            id: 'general',
-                            label: `Todo el grado (${
-                              displayItems.filter(
-                                (it) => !Array.isArray(it.indicator.estudianteIds)
-                              ).length
-                            })`,
-                          },
-                          {
-                            id: 'specific',
-                            label: `Por alumno (${
-                              displayItems.filter((it) =>
-                                Array.isArray(it.indicator.estudianteIds)
-                              ).length
-                            })`,
-                          },
-                        ].map((tab) => {
-                          const active = bankScopeFilter === tab.id;
-                          return (
-                            <button
-                              key={tab.id}
-                              type="button"
-                              onClick={() => setBankScopeFilter(tab.id)}
-                              className={`px-2.5 py-1 text-[11px] font-semibold rounded-md border transition-colors cursor-pointer ${
-                                active
-                                  ? 'bg-blue-700 text-white border-blue-700'
-                                  : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
-                              }`}
-                            >
-                              {tab.label}
-                            </button>
-                          );
-                        })}
+                  {displayItems.length > 0 && (
+                    <div className="space-y-2.5 pt-2 border-t border-slate-100">
+                      <div className="relative w-full">
+                        <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                        <input
+                          type="search"
+                          value={bankIndSearch}
+                          onChange={(e) => setBankIndSearch(e.target.value)}
+                          placeholder="Buscar indicador por texto, área, número o recomendación..."
+                          aria-label="Buscar indicadores"
+                          className="w-full pl-8 pr-3 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-lg focus:bg-white focus:outline-none focus:border-blue-600"
+                        />
                       </div>
 
-                      {activeBankStudents.length > 0 && (
-                        <label className="flex items-center gap-1.5 text-[11px] text-slate-600">
-                          <span className="font-medium whitespace-nowrap">Ver de alumno:</span>
-                          <select
-                            value={
-                              bankScopeFilter !== 'all' &&
-                              bankScopeFilter !== 'general' &&
-                              bankScopeFilter !== 'specific'
-                                ? bankScopeFilter
-                                : ''
-                            }
-                            onChange={(e) =>
-                              setBankScopeFilter(e.target.value || 'all')
-                            }
-                            className="px-2 py-1 text-[11px] font-medium bg-white border border-slate-200 rounded-md focus:outline-none focus:border-blue-600 max-w-[220px]"
-                          >
-                            <option value="">Todos los alumnos</option>
-                            {activeBankStudents.map((st) => (
-                              <option key={st.id} value={st.id}>
-                                {st.nombres} {st.apellidos}
-                              </option>
-                            ))}
-                          </select>
-                        </label>
+                      {!isSupervisor && (
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {[
+                              { id: 'all', label: `Todos (${displayItems.length})` },
+                              {
+                                id: 'general',
+                                label: `Todo el grado (${
+                                  displayItems.filter(
+                                    (it) => !Array.isArray(it.indicator.estudianteIds)
+                                  ).length
+                                })`,
+                              },
+                              {
+                                id: 'specific',
+                                label: `Por alumno (${
+                                  displayItems.filter((it) =>
+                                    Array.isArray(it.indicator.estudianteIds)
+                                  ).length
+                                })`,
+                              },
+                            ].map((tab) => {
+                              const active = bankScopeFilter === tab.id;
+                              return (
+                                <button
+                                  key={tab.id}
+                                  type="button"
+                                  onClick={() => setBankScopeFilter(tab.id)}
+                                  className={`px-2.5 py-1 text-[11px] font-semibold rounded-md border transition-colors cursor-pointer ${
+                                    active
+                                      ? 'bg-blue-700 text-white border-blue-700'
+                                      : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
+                                  }`}
+                                >
+                                  {tab.label}
+                                </button>
+                              );
+                            })}
+                          </div>
+
+                          {activeBankStudents.length > 0 && (
+                            <label className="flex items-center gap-1.5 text-[11px] text-slate-600">
+                              <span className="font-medium whitespace-nowrap">Ver de alumno:</span>
+                              <select
+                                value={
+                                  bankScopeFilter !== 'all' &&
+                                  bankScopeFilter !== 'general' &&
+                                  bankScopeFilter !== 'specific'
+                                    ? bankScopeFilter
+                                    : ''
+                                }
+                                onChange={(e) =>
+                                  setBankScopeFilter(e.target.value || 'all')
+                                }
+                                className="px-2 py-1 text-[11px] font-medium bg-white border border-slate-200 rounded-md focus:outline-none focus:border-blue-600 max-w-[220px]"
+                              >
+                                <option value="">Todos los alumnos</option>
+                                {activeBankStudents.map((st) => (
+                                  <option key={st.id} value={st.id}>
+                                    {st.nombres} {st.apellidos}
+                                  </option>
+                                ))}
+                              </select>
+                            </label>
+                          )}
+                        </div>
                       )}
                     </div>
                   )}
@@ -4804,11 +4849,14 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
                   ) : indexedIndicators.length === 0 ? (
                     <div className="p-5 border border-dashed border-slate-200 rounded-lg text-center space-y-2">
                       <p className="text-xs text-slate-500">
-                        No hay indicadores que coincidan con este filtro.
+                        No hay indicadores que coincidan con {normalizedBankSearch ? `«${bankIndSearch.trim()}»` : 'este filtro'}.
                       </p>
                       <button
                         type="button"
-                        onClick={() => setBankScopeFilter('all')}
+                        onClick={() => {
+                          setBankScopeFilter('all');
+                          setBankIndSearch('');
+                        }}
                         className="px-3 py-1.5 text-xs font-semibold text-blue-700 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-md cursor-pointer"
                       >
                         Ver todos los indicadores
@@ -6027,6 +6075,19 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
                                           indicatorId: item.id,
                                           materia: activeExtraMateria ?? undefined,
                                           correctedText,
+                                        })
+                                    : undefined
+                                }
+                                onAcceptRecommendation={
+                                  onAcceptIndicatorRecommendation &&
+                                  !isSupervisor &&
+                                  !isAdmin
+                                    ? () =>
+                                        void onAcceptIndicatorRecommendation({
+                                          scope: activeExtraMateria ? 'extra' : 'grade',
+                                          grado: activeBankGrado,
+                                          indicatorId: item.id,
+                                          materia: activeExtraMateria ?? undefined,
                                         })
                                     : undefined
                                 }
@@ -9450,6 +9511,18 @@ export const SchoolBoletasView: React.FC<SchoolBoletasViewProps> = ({
                                                     grado: selectedStudent.grado,
                                                     indicatorId: ind.id,
                                                     correctedText,
+                                                  })
+                                              : undefined
+                                          }
+                                          onAcceptRecommendation={
+                                            onAcceptIndicatorRecommendation &&
+                                            !isSupervisor &&
+                                            !isAdmin
+                                              ? () =>
+                                                  void onAcceptIndicatorRecommendation({
+                                                    scope: 'grade',
+                                                    grado: selectedStudent.grado,
+                                                    indicatorId: ind.id,
                                                   })
                                               : undefined
                                           }

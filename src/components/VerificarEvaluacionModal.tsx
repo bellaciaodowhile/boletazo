@@ -572,7 +572,7 @@ export const VerificarEvaluacionModal: React.FC<VerificarEvaluacionModalProps> =
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-[1px] flex items-center justify-center p-2.5 sm:p-4"
+      className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-[1px] flex items-end sm:items-center justify-center p-0 sm:p-4"
       role="dialog"
       aria-modal="true"
       aria-labelledby="verificar-evaluacion-title"
@@ -580,33 +580,44 @@ export const VerificarEvaluacionModal: React.FC<VerificarEvaluacionModalProps> =
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-4xl max-h-[92dvh] bg-white border border-slate-200 rounded-xl shadow-2xl flex flex-col overflow-hidden"
+        className="w-full max-w-4xl h-[100dvh] sm:h-auto sm:max-h-[92dvh] bg-white border-0 sm:border sm:border-slate-200 rounded-none sm:rounded-xl shadow-2xl flex flex-col overflow-hidden"
       >
         {/* Cabecera */}
-        <div className="px-4 sm:px-5 py-3.5 border-b border-slate-200 bg-slate-50/70 flex flex-wrap items-center justify-between gap-3 shrink-0">
-          <div className="flex items-start gap-2.5 min-w-0">
-            <span className="w-8 h-8 rounded-lg bg-blue-700 text-white flex items-center justify-center shrink-0 mt-0.5">
-              <ClipboardCheck className="w-4 h-4" />
-            </span>
-            <div className="min-w-0">
-              <h2
-                id="verificar-evaluacion-title"
-                className="text-sm sm:text-base font-bold text-slate-900"
-              >
-                Verificar evaluación —{' '}
-                {selectedGrado === 'Todos'
-                  ? 'Todos los grados'
-                  : `${selectedGrado} completo`}
-                {mode === 'extraacademica' && extraMateria
-                  ? ` (${extraMateria})`
-                  : ''}
-              </h2>
-              <p className="text-[11px] sm:text-xs text-slate-500 mt-0.5">
-                {selectedGrado === 'Todos'
-                  ? 'Resumen general de todos los grados y listado completo de estudiantes evaluados y pendientes.'
-                  : 'Revisa el avance completo del grado por estudiante o indicador por indicador.'}
-              </p>
+        <div className="px-3 sm:px-5 py-2.5 sm:py-3.5 border-b border-slate-200 bg-slate-50/70 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5 sm:gap-3 shrink-0">
+          <div className="flex items-start justify-between gap-2 min-w-0">
+            <div className="flex items-start gap-2.5 min-w-0">
+              <span className="w-8 h-8 rounded-lg bg-blue-700 text-white flex items-center justify-center shrink-0 mt-0.5">
+                <ClipboardCheck className="w-4 h-4" />
+              </span>
+              <div className="min-w-0">
+                <h2
+                  id="verificar-evaluacion-title"
+                  className="text-sm sm:text-base font-bold text-slate-900 leading-snug break-words"
+                >
+                  Verificar evaluación —{' '}
+                  {selectedGrado === 'Todos'
+                    ? 'Todos los grados'
+                    : `${selectedGrado} completo`}
+                  {mode === 'extraacademica' && extraMateria
+                    ? ` (${extraMateria})`
+                    : ''}
+                </h2>
+                <p className="hidden sm:block text-xs text-slate-500 mt-0.5">
+                  {selectedGrado === 'Todos'
+                    ? 'Resumen general de todos los grados y listado completo de estudiantes evaluados y pendientes.'
+                    : 'Revisa el avance completo del grado por estudiante o indicador por indicador.'}
+                </p>
+              </div>
             </div>
+
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Cerrar verificación"
+              className="sm:hidden p-1.5 text-slate-400 hover:text-slate-700 hover:bg-slate-200/70 rounded-lg cursor-pointer shrink-0"
+            >
+              <X className="w-4 h-4" />
+            </button>
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
@@ -617,7 +628,7 @@ export const VerificarEvaluacionModal: React.FC<VerificarEvaluacionModalProps> =
                   handleSelectGrado(e.target.value as 'Todos' | GradoEscolar)
                 }
                 aria-label="Seleccionar grado o todos los grados"
-                className="px-2.5 py-1.5 text-xs font-semibold text-slate-900 bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-blue-600 cursor-pointer"
+                className="w-full sm:w-auto px-2.5 py-1.5 text-xs font-semibold text-slate-900 bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-blue-600 cursor-pointer"
               >
                 <option value="Todos">Todos los grados</option>
                 {availableGrados.map((g) => (
@@ -631,47 +642,49 @@ export const VerificarEvaluacionModal: React.FC<VerificarEvaluacionModalProps> =
               type="button"
               onClick={onClose}
               aria-label="Cerrar verificación"
-              className="p-1.5 text-slate-400 hover:text-slate-700 hover:bg-slate-200/70 rounded-lg cursor-pointer"
+              className="hidden sm:inline-flex p-1.5 text-slate-400 hover:text-slate-700 hover:bg-slate-200/70 rounded-lg cursor-pointer"
             >
               <X className="w-4 h-4" />
             </button>
           </div>
         </div>
 
+        {/* En móvil todo el contenido central se desplaza junto; en escritorio resumen y filtros quedan fijos */}
+        <div className="flex-1 min-h-0 overflow-y-auto sm:overflow-hidden sm:flex sm:flex-col">
         {/* Resumen numérico */}
-        <div className="border-b border-slate-200 grid grid-cols-2 sm:grid-cols-4 divide-y sm:divide-y-0 sm:divide-x divide-slate-200 bg-white shrink-0">
-          <div className="px-4 py-2.5">
-            <div className="text-[11px] text-slate-500">
+        <div className="border-b border-slate-200 grid grid-cols-2 sm:grid-cols-4 bg-white shrink-0">
+          <div className="px-3 py-2 sm:px-4 sm:py-2.5 border-r border-b sm:border-b-0 border-slate-200 min-w-0">
+            <div className="text-[11px] text-slate-500 truncate">
               {selectedGrado === 'Todos'
-                ? 'Total (todos los grados)'
+                ? 'Total (todos)'
                 : 'Total en el grado'}
             </div>
-            <div className="text-base font-bold text-slate-900 tabular-nums">
+            <div className="text-sm sm:text-base font-bold text-slate-900 tabular-nums">
               {summary.totalStudents} alum.
             </div>
           </div>
-          <div className="px-4 py-2.5">
-            <div className="text-[11px] text-slate-500">Evaluados completos</div>
-            <div className="text-base font-bold text-green-700 tabular-nums">
+          <div className="px-3 py-2 sm:px-4 sm:py-2.5 sm:border-r border-b sm:border-b-0 border-slate-200 min-w-0">
+            <div className="text-[11px] text-slate-500 truncate">Evaluados completos</div>
+            <div className="text-sm sm:text-base font-bold text-green-700 tabular-nums">
               {summary.completeCount}
             </div>
           </div>
-          <div className="px-4 py-2.5">
-            <div className="text-[11px] text-slate-500">Faltan por evaluar</div>
-            <div className="text-base font-bold text-amber-700 tabular-nums">
+          <div className="px-3 py-2 sm:px-4 sm:py-2.5 border-r border-slate-200 min-w-0">
+            <div className="text-[11px] text-slate-500 truncate">Faltan por evaluar</div>
+            <div className="text-sm sm:text-base font-bold text-amber-700 tabular-nums">
               {summary.pendingCount}
               {summary.notStartedCount > 0 && (
-                <span className="ml-1 text-[11px] font-medium text-red-700">
+                <span className="ml-1 text-[10px] sm:text-[11px] font-medium text-red-700 whitespace-nowrap">
                   ({summary.notStartedCount} sin iniciar)
                 </span>
               )}
             </div>
           </div>
-          <div className="px-4 py-2.5">
-            <div className="text-[11px] text-slate-500">Avance total</div>
-            <div className="text-base font-bold text-blue-700 tabular-nums">
+          <div className="px-3 py-2 sm:px-4 sm:py-2.5 min-w-0">
+            <div className="text-[11px] text-slate-500 truncate">Avance total</div>
+            <div className="text-sm sm:text-base font-bold text-blue-700 tabular-nums">
               {summary.percent}%{' '}
-              <span className="text-xs font-medium text-slate-500">
+              <span className="text-[11px] sm:text-xs font-medium text-slate-500">
                 ({summary.totalMarks}/{summary.totalPossible})
               </span>
             </div>
@@ -679,10 +692,10 @@ export const VerificarEvaluacionModal: React.FC<VerificarEvaluacionModalProps> =
         </div>
 
         {/* Filtros, selector de vista y búsqueda */}
-        <div className="px-4 sm:px-5 py-3 border-b border-slate-200 bg-slate-50/50 space-y-2.5 shrink-0">
-          <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="px-3 sm:px-5 py-2.5 sm:py-3 border-b border-slate-200 bg-slate-50/50 space-y-2 shrink-0">
+          <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center sm:justify-between gap-2">
             {/* Cambio de vista según si está en "Todos los grados" o en un grado completo */}
-            <div className="inline-flex flex-wrap items-center gap-1 p-0.5 bg-slate-200/70 rounded-lg">
+            <div className="flex flex-wrap w-full sm:w-auto items-center gap-1 p-0.5 bg-slate-200/70 rounded-lg">
               {selectedGrado === 'Todos' ? (
                 <>
                   <button
@@ -691,13 +704,13 @@ export const VerificarEvaluacionModal: React.FC<VerificarEvaluacionModalProps> =
                       setViewMode('grades');
                       setExpandedIds(new Set());
                     }}
-                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-semibold rounded-md transition-colors cursor-pointer ${
+                    className={`flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 sm:py-1 text-[11px] sm:text-xs font-semibold rounded-md transition-colors cursor-pointer whitespace-nowrap ${
                       viewMode === 'grades'
                         ? 'bg-white text-blue-800 shadow-2xs'
                         : 'text-slate-600 hover:text-slate-900'
                     }`}
                   >
-                    <Layers className="w-3.5 h-3.5" />
+                    <Layers className="w-3.5 h-3.5 shrink-0" />
                     <span>Por grado ({availableGrados.length})</span>
                   </button>
                   <button
@@ -706,14 +719,14 @@ export const VerificarEvaluacionModal: React.FC<VerificarEvaluacionModalProps> =
                       setViewMode('students');
                       setExpandedIds(new Set());
                     }}
-                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-semibold rounded-md transition-colors cursor-pointer ${
+                    className={`flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 sm:py-1 text-[11px] sm:text-xs font-semibold rounded-md transition-colors cursor-pointer whitespace-nowrap ${
                       viewMode === 'students'
                         ? 'bg-white text-blue-800 shadow-2xs'
                         : 'text-slate-600 hover:text-slate-900'
                     }`}
                   >
-                    <Users className="w-3.5 h-3.5" />
-                    <span>Todos los estudiantes ({summary.totalStudents})</span>
+                    <Users className="w-3.5 h-3.5 shrink-0" />
+                    <span>Todos ({summary.totalStudents})</span>
                   </button>
                 </>
               ) : (
@@ -724,13 +737,13 @@ export const VerificarEvaluacionModal: React.FC<VerificarEvaluacionModalProps> =
                       setViewMode('students');
                       setExpandedIds(new Set());
                     }}
-                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-semibold rounded-md transition-colors cursor-pointer ${
+                    className={`flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 sm:py-1 text-[11px] sm:text-xs font-semibold rounded-md transition-colors cursor-pointer whitespace-nowrap ${
                       viewMode === 'students'
                         ? 'bg-white text-blue-800 shadow-2xs'
                         : 'text-slate-600 hover:text-slate-900'
                     }`}
                   >
-                    <Users className="w-3.5 h-3.5" />
+                    <Users className="w-3.5 h-3.5 shrink-0" />
                     <span>Por estudiante ({summary.totalStudents})</span>
                   </button>
                   <button
@@ -739,36 +752,36 @@ export const VerificarEvaluacionModal: React.FC<VerificarEvaluacionModalProps> =
                       setViewMode('indicators');
                       setExpandedIds(new Set());
                     }}
-                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-semibold rounded-md transition-colors cursor-pointer ${
+                    className={`flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 sm:py-1 text-[11px] sm:text-xs font-semibold rounded-md transition-colors cursor-pointer whitespace-nowrap ${
                       viewMode === 'indicators'
                         ? 'bg-white text-blue-800 shadow-2xs'
                         : 'text-slate-600 hover:text-slate-900'
                     }`}
                   >
-                    <ListChecks className="w-3.5 h-3.5" />
-                    <span>Por indicador del grado ({indicatorRows.length})</span>
+                    <ListChecks className="w-3.5 h-3.5 shrink-0" />
+                    <span>Por indicador ({indicatorRows.length})</span>
                   </button>
                 </>
               )}
             </div>
 
             {mode === 'boleta' && hasExtraInScope && (
-              <div className="inline-flex flex-wrap items-center gap-1 p-0.5 bg-slate-200/70 rounded-lg">
+              <div className="flex flex-wrap w-full sm:w-auto items-center gap-1 p-0.5 bg-slate-200/70 rounded-lg">
                 <button
                   type="button"
                   onClick={() => setScopeFilter('all')}
-                  className={`px-2.5 py-1 text-[11px] font-semibold rounded-md transition-colors cursor-pointer ${
+                  className={`flex-1 sm:flex-none px-2 sm:px-2.5 py-1 text-[11px] font-semibold rounded-md transition-colors cursor-pointer whitespace-nowrap text-center ${
                     scopeFilter === 'all'
                       ? 'bg-white text-blue-800 shadow-2xs'
                       : 'text-slate-600 hover:text-slate-900'
                   }`}
                 >
-                  Todos los indicadores
+                  Todos
                 </button>
                 <button
                   type="button"
                   onClick={() => setScopeFilter('aula')}
-                  className={`px-2.5 py-1 text-[11px] font-semibold rounded-md transition-colors cursor-pointer ${
+                  className={`flex-1 sm:flex-none px-2 sm:px-2.5 py-1 text-[11px] font-semibold rounded-md transition-colors cursor-pointer whitespace-nowrap text-center ${
                     scopeFilter === 'aula'
                       ? 'bg-white text-blue-800 shadow-2xs'
                       : 'text-slate-600 hover:text-slate-900'
@@ -779,24 +792,24 @@ export const VerificarEvaluacionModal: React.FC<VerificarEvaluacionModalProps> =
                 <button
                   type="button"
                   onClick={() => setScopeFilter('extra')}
-                  className={`px-2.5 py-1 text-[11px] font-semibold rounded-md transition-colors cursor-pointer ${
+                  className={`flex-1 sm:flex-none px-2 sm:px-2.5 py-1 text-[11px] font-semibold rounded-md transition-colors cursor-pointer whitespace-nowrap text-center ${
                     scopeFilter === 'extra'
                       ? 'bg-white text-indigo-800 shadow-2xs'
                       : 'text-slate-600 hover:text-slate-900'
                   }`}
                 >
-                  Solo extraacadémicas
+                  Extraacadémicas
                 </button>
               </div>
             )}
           </div>
 
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="inline-flex flex-wrap items-center gap-1 p-0.5 bg-slate-200/70 rounded-lg">
+          <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center sm:justify-between gap-2">
+            <div className="flex flex-wrap w-full sm:w-auto items-center gap-1 p-0.5 bg-slate-200/70 rounded-lg">
               <button
                 type="button"
                 onClick={() => setStatusFilter('all')}
-                className={`px-2.5 py-1 text-xs font-semibold rounded-md transition-colors cursor-pointer ${
+                className={`flex-1 sm:flex-none px-2 sm:px-2.5 py-1 text-[11px] sm:text-xs font-semibold rounded-md transition-colors cursor-pointer whitespace-nowrap text-center ${
                   statusFilter === 'all'
                     ? 'bg-white text-slate-900 shadow-2xs'
                     : 'text-slate-600 hover:text-slate-900'
@@ -813,13 +826,13 @@ export const VerificarEvaluacionModal: React.FC<VerificarEvaluacionModalProps> =
               <button
                 type="button"
                 onClick={() => setStatusFilter('pending')}
-                className={`px-2.5 py-1 text-xs font-semibold rounded-md transition-colors cursor-pointer ${
+                className={`flex-1 sm:flex-none px-2 sm:px-2.5 py-1 text-[11px] sm:text-xs font-semibold rounded-md transition-colors cursor-pointer whitespace-nowrap text-center ${
                   statusFilter === 'pending'
                     ? 'bg-white text-amber-800 shadow-2xs'
                     : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
-                Faltan por evaluar (
+                Faltan (
                 {viewMode === 'grades'
                   ? gradesPendingCount
                   : viewMode === 'indicators'
@@ -830,7 +843,7 @@ export const VerificarEvaluacionModal: React.FC<VerificarEvaluacionModalProps> =
               <button
                 type="button"
                 onClick={() => setStatusFilter('complete')}
-                className={`px-2.5 py-1 text-xs font-semibold rounded-md transition-colors cursor-pointer ${
+                className={`flex-1 sm:flex-none px-2 sm:px-2.5 py-1 text-[11px] sm:text-xs font-semibold rounded-md transition-colors cursor-pointer whitespace-nowrap text-center ${
                   statusFilter === 'complete'
                     ? 'bg-white text-green-800 shadow-2xs'
                     : 'text-slate-600 hover:text-slate-900'
@@ -846,7 +859,7 @@ export const VerificarEvaluacionModal: React.FC<VerificarEvaluacionModalProps> =
               </button>
             </div>
 
-            <div className="relative flex-1 min-w-[200px]">
+            <div className="relative w-full sm:flex-1 sm:min-w-[200px]">
               <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
                 type="search"
@@ -868,7 +881,7 @@ export const VerificarEvaluacionModal: React.FC<VerificarEvaluacionModalProps> =
         </div>
 
         {/* Contenido principal según vista */}
-        <div className="flex-1 overflow-y-auto divide-y divide-slate-200">
+        <div className="sm:flex-1 sm:min-h-0 sm:overflow-y-auto divide-y divide-slate-200">
           {selectedGrado === 'Todos' && viewMode === 'grades' ? (
             filteredGradeSummaries.length === 0 ? (
               <div className="p-8 text-center space-y-1.5">
@@ -890,10 +903,10 @@ export const VerificarEvaluacionModal: React.FC<VerificarEvaluacionModalProps> =
                 return (
                   <div
                     key={gRow.grado}
-                    className="px-4 sm:px-5 py-3.5 flex flex-wrap items-center justify-between gap-3 hover:bg-slate-50/70 transition-colors"
+                    className="px-3 sm:px-5 py-3 sm:py-3.5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5 sm:gap-3 hover:bg-slate-50/70 transition-colors"
                   >
                     <div className="min-w-0 flex-1 space-y-1.5">
-                      <div className="flex flex-wrap items-center gap-2">
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
                         <span className="text-xs sm:text-sm font-bold text-slate-900">
                           {gRow.grado}
                         </span>
@@ -911,12 +924,12 @@ export const VerificarEvaluacionModal: React.FC<VerificarEvaluacionModalProps> =
                           </span>
                         ) : isGradeComplete ? (
                           <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-green-700">
-                            <CheckCircle2 className="w-3.5 h-3.5" />
+                            <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
                             <span>Grado completo (100%)</span>
                           </span>
                         ) : (
                           <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-amber-800 tabular-nums">
-                            <AlertCircle className="w-3.5 h-3.5" />
+                            <AlertCircle className="w-3.5 h-3.5 shrink-0" />
                             <span>
                               Faltan {gRow.pendingCount} alumno
                               {gRow.pendingCount === 1 ? '' : 's'}
@@ -929,8 +942,8 @@ export const VerificarEvaluacionModal: React.FC<VerificarEvaluacionModalProps> =
                       </div>
 
                       {!isEmpty && gRow.totalPossible > 0 && (
-                        <div className="flex items-center gap-3">
-                          <div className="flex-1 max-w-xs h-1.5 bg-slate-100 rounded-full overflow-hidden">
+                        <div className="flex flex-col sm:flex-row sm:items-center gap-1.5 sm:gap-3">
+                          <div className="w-full sm:flex-1 sm:max-w-xs h-1.5 bg-slate-100 rounded-full overflow-hidden">
                             <div
                               className={`h-full rounded-full transition-all ${
                                 isGradeComplete
@@ -955,14 +968,14 @@ export const VerificarEvaluacionModal: React.FC<VerificarEvaluacionModalProps> =
                       type="button"
                       disabled={isEmpty}
                       onClick={() => handleSelectGrado(gRow.grado)}
-                      className={`inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold rounded-md cursor-pointer disabled:opacity-45 transition-colors ${
+                      className={`w-full sm:w-auto inline-flex items-center justify-center gap-1 px-3 py-1.5 text-xs font-semibold rounded-md cursor-pointer disabled:opacity-45 transition-colors shrink-0 ${
                         isGradeComplete
                           ? 'text-slate-700 bg-slate-100 hover:bg-slate-200'
                           : 'text-white bg-blue-700 hover:bg-blue-800'
                       }`}
                     >
                       <span>Ver grado completo</span>
-                      <ArrowRight className="w-3.5 h-3.5" />
+                      <ArrowRight className="w-3.5 h-3.5 shrink-0" />
                     </button>
                   </div>
                 );
@@ -996,10 +1009,10 @@ export const VerificarEvaluacionModal: React.FC<VerificarEvaluacionModalProps> =
                     : 0;
 
                 return (
-                  <div key={ind.id} className="px-4 sm:px-5 py-3 space-y-2">
-                    <div className="flex flex-wrap items-start justify-between gap-2.5">
+                  <div key={ind.id} className="px-3 sm:px-5 py-3 space-y-2">
+                    <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-2.5">
                       <div className="min-w-0 flex-1 space-y-1">
-                        <div className="flex flex-wrap items-center gap-2 text-xs">
+                        <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
                           <span className="font-bold text-slate-900 tabular-nums">
                             Indicador #{ind.numero}
                           </span>
@@ -1015,9 +1028,9 @@ export const VerificarEvaluacionModal: React.FC<VerificarEvaluacionModalProps> =
                           </span>
                           {isComplete ? (
                             <span className="inline-flex items-center gap-1 font-semibold text-green-700 tabular-nums">
-                              <CheckCircle2 className="w-3.5 h-3.5" />
+                              <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
                               <span>
-                                Completo en el grado ({ind.evaluatedCount}/
+                                Completo ({ind.evaluatedCount}/
                                 {ind.applicableCount})
                               </span>
                             </span>
@@ -1027,7 +1040,7 @@ export const VerificarEvaluacionModal: React.FC<VerificarEvaluacionModalProps> =
                                 isNone ? 'text-red-700' : 'text-amber-800'
                               }`}
                             >
-                              <AlertCircle className="w-3.5 h-3.5" />
+                              <AlertCircle className="w-3.5 h-3.5 shrink-0" />
                               <span>
                                 Faltan {ind.missingStudents.length} alumno
                                 {ind.missingStudents.length === 1 ? '' : 's'} (
@@ -1037,7 +1050,7 @@ export const VerificarEvaluacionModal: React.FC<VerificarEvaluacionModalProps> =
                           )}
                         </div>
 
-                        <p className="text-xs text-slate-700 leading-snug">
+                        <p className="text-xs text-slate-700 leading-snug break-words">
                           {ind.descripcion}
                         </p>
                       </div>
@@ -1046,7 +1059,7 @@ export const VerificarEvaluacionModal: React.FC<VerificarEvaluacionModalProps> =
                         <button
                           type="button"
                           onClick={() => toggleExpand(expandKey)}
-                          className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-amber-900 bg-amber-50 hover:bg-amber-100 border border-amber-200 rounded-md cursor-pointer shrink-0"
+                          className="w-full sm:w-auto inline-flex items-center justify-center gap-1 px-2.5 py-1.5 text-xs font-medium text-amber-900 bg-amber-50 hover:bg-amber-100 border border-amber-200 rounded-md cursor-pointer shrink-0"
                         >
                           <span>
                             {isExpanded
@@ -1054,9 +1067,9 @@ export const VerificarEvaluacionModal: React.FC<VerificarEvaluacionModalProps> =
                               : `Ver faltantes (${ind.missingStudents.length})`}
                           </span>
                           {isExpanded ? (
-                            <ChevronUp className="w-3.5 h-3.5" />
+                            <ChevronUp className="w-3.5 h-3.5 shrink-0" />
                           ) : (
-                            <ChevronDown className="w-3.5 h-3.5" />
+                            <ChevronDown className="w-3.5 h-3.5 shrink-0" />
                           )}
                         </button>
                       )}
@@ -1109,15 +1122,15 @@ export const VerificarEvaluacionModal: React.FC<VerificarEvaluacionModalProps> =
               const isExpanded = expandedIds.has(estudiante.id);
 
               return (
-                <div key={estudiante.id} className="px-4 sm:px-5 py-3 space-y-2">
-                  <div className="flex flex-wrap items-center justify-between gap-2.5">
+                <div key={estudiante.id} className="px-3 sm:px-5 py-3 space-y-2">
+                  <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5">
                     <div className="min-w-0 flex-1">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="text-xs sm:text-sm font-bold text-slate-900">
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                        <span className="text-xs sm:text-sm font-bold text-slate-900 break-words">
                           {estudiante.nombres} {estudiante.apellidos}
                         </span>
                         {selectedGrado === 'Todos' && (
-                          <span className="text-[11px] font-semibold text-blue-800 bg-blue-50 border border-blue-200 px-1.5 py-0.5 rounded">
+                          <span className="text-[11px] font-semibold text-blue-800 bg-blue-50 border border-blue-200 px-1.5 py-0.5 rounded shrink-0">
                             {estudiante.grado}
                           </span>
                         )}
@@ -1167,12 +1180,12 @@ export const VerificarEvaluacionModal: React.FC<VerificarEvaluacionModalProps> =
                       </div>
                     </div>
 
-                    <div className="flex items-center gap-1.5 shrink-0">
+                    <div className="w-full sm:w-auto flex flex-wrap sm:flex-nowrap items-center gap-1.5 shrink-0">
                       {pendientes.length > 0 && (
                         <button
                           type="button"
                           onClick={() => toggleExpand(estudiante.id)}
-                          className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-amber-900 bg-amber-50 hover:bg-amber-100 border border-amber-200 rounded-md cursor-pointer"
+                          className="flex-1 sm:flex-none inline-flex items-center justify-center gap-1 px-2.5 py-1.5 text-xs font-medium text-amber-900 bg-amber-50 hover:bg-amber-100 border border-amber-200 rounded-md cursor-pointer whitespace-nowrap"
                         >
                           <span>
                             {isExpanded
@@ -1180,9 +1193,9 @@ export const VerificarEvaluacionModal: React.FC<VerificarEvaluacionModalProps> =
                               : `Ver faltantes (${pendientes.length})`}
                           </span>
                           {isExpanded ? (
-                            <ChevronUp className="w-3.5 h-3.5" />
+                            <ChevronUp className="w-3.5 h-3.5 shrink-0" />
                           ) : (
-                            <ChevronDown className="w-3.5 h-3.5" />
+                            <ChevronDown className="w-3.5 h-3.5 shrink-0" />
                           )}
                         </button>
                       )}
@@ -1193,14 +1206,14 @@ export const VerificarEvaluacionModal: React.FC<VerificarEvaluacionModalProps> =
                           onSelectStudent(estudiante);
                           onClose();
                         }}
-                        className={`inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold rounded-md cursor-pointer transition-colors ${
+                        className={`flex-1 sm:flex-none inline-flex items-center justify-center gap-1 px-3 py-1.5 text-xs font-semibold rounded-md cursor-pointer transition-colors whitespace-nowrap ${
                           isComplete
                             ? 'text-slate-700 bg-slate-100 hover:bg-slate-200'
                             : 'text-white bg-blue-700 hover:bg-blue-800'
                         }`}
                       >
                         <span>{isComplete ? 'Revisar' : 'Evaluar'}</span>
-                        <ArrowRight className="w-3.5 h-3.5" />
+                        <ArrowRight className="w-3.5 h-3.5 shrink-0" />
                       </button>
                     </div>
                   </div>
@@ -1238,10 +1251,11 @@ export const VerificarEvaluacionModal: React.FC<VerificarEvaluacionModalProps> =
             })
           )}
         </div>
+        </div>
 
         {/* Pie del modal */}
-        <div className="px-4 sm:px-5 py-3 border-t border-slate-200 bg-white flex flex-wrap items-center justify-between gap-2 shrink-0">
-          <span className="text-[11px] text-slate-500 tabular-nums">
+        <div className="px-3 sm:px-5 py-2.5 sm:py-3 border-t border-slate-200 bg-white flex flex-col-reverse sm:flex-row sm:items-center sm:justify-between gap-2 shrink-0">
+          <span className="text-[11px] text-slate-500 tabular-nums text-center sm:text-left">
             {selectedGrado === 'Todos'
               ? viewMode === 'grades'
                 ? `Mostrando ${filteredGradeSummaries.length} de ${gradeSummaries.length} grados`
@@ -1250,12 +1264,12 @@ export const VerificarEvaluacionModal: React.FC<VerificarEvaluacionModalProps> =
                 ? `Mostrando ${filteredIndicatorRows.length} de ${indicatorRows.length} indicadores de ${selectedGrado}`
                 : `Mostrando ${filteredRows.length} de ${summary.totalStudents} estudiantes de ${selectedGrado}`}
           </span>
-          <div className="flex items-center gap-2">
+          <div className="w-full sm:w-auto flex items-center gap-2">
             {selectedGrado !== 'Todos' && canViewAllGrades && (
               <button
                 type="button"
                 onClick={() => handleSelectGrado('Todos')}
-                className="px-3 py-1.5 text-xs font-semibold text-blue-800 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-lg cursor-pointer"
+                className="flex-1 sm:flex-none px-3 py-1.5 text-xs font-semibold text-blue-800 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-lg cursor-pointer text-center whitespace-nowrap"
               >
                 Ver todos los grados
               </button>
@@ -1263,7 +1277,7 @@ export const VerificarEvaluacionModal: React.FC<VerificarEvaluacionModalProps> =
             <button
               type="button"
               onClick={onClose}
-              className="px-3.5 py-1.5 text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg cursor-pointer"
+              className="flex-1 sm:flex-none px-3.5 py-1.5 text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg cursor-pointer text-center"
             >
               Cerrar
             </button>

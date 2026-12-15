@@ -12,6 +12,10 @@ import {
   isInicialNivel,
 } from '../types/school';
 import { GlobalStudentSearch } from './GlobalStudentSearch';
+import {
+  TeacherNotificationsBell,
+  TeacherRecommendationNotification,
+} from './TeacherNotificationsBell';
 
 export type WorkspaceTab = 'boletas' | 'editor' | 'supabase' | 'changelog';
 
@@ -30,6 +34,20 @@ interface HeaderBarProps {
   onToggleDesktopSidebar: () => void;
   onOpenMobileSidebar: () => void;
   onLogout: () => void;
+  notifications?: TeacherRecommendationNotification[];
+  seenNotificationVersions?: Record<string, string>;
+  onMarkNotificationSeen?: (notif: TeacherRecommendationNotification) => void;
+  onMarkAllNotificationsSeen?: () => void;
+  onAcceptNotification?: (
+    notif: TeacherRecommendationNotification
+  ) => Promise<void> | void;
+  onApplyNotificationCorrection?: (
+    notif: TeacherRecommendationNotification,
+    correctedText: string
+  ) => Promise<void> | void;
+  onOpenNotificationGrade?: (
+    notif: TeacherRecommendationNotification
+  ) => void;
 }
 
 export const HeaderBar: React.FC<HeaderBarProps> = ({
@@ -47,6 +65,13 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
   onToggleDesktopSidebar,
   onOpenMobileSidebar,
   onLogout,
+  notifications = [],
+  seenNotificationVersions = {},
+  onMarkNotificationSeen,
+  onMarkAllNotificationsSeen,
+  onAcceptNotification,
+  onApplyNotificationCorrection,
+  onOpenNotificationGrade,
 }) => {
   const isAdmin = hasAdminAccess(session);
   const isSupervisor = session.role === 'supervisor';
@@ -158,8 +183,22 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
           />
         </div>
 
-        {/* Zona 3: Acción de sesión destacada en azul */}
+        {/* Zona 3: Notificaciones de recomendaciones + Acción de sesión */}
         <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+          {(session.role === 'teacher' || isExtra || isSupervisor || isAdmin) && (
+            <TeacherNotificationsBell
+              notifications={notifications}
+              isReviewerMode={isSupervisor || isAdmin}
+              canApplyCorrection={!isSupervisor}
+              isReadOnlyLapso={isActiveLapsoClosed}
+              seenVersions={seenNotificationVersions}
+              onMarkNotificationSeen={onMarkNotificationSeen}
+              onMarkAllNotificationsSeen={onMarkAllNotificationsSeen}
+              onAcceptNotification={onAcceptNotification}
+              onApplyNotificationCorrection={onApplyNotificationCorrection}
+              onOpenNotificationGrade={onOpenNotificationGrade}
+            />
+          )}
           {!isAdmin && teacherShortBadge && (
             <span
               title={teacherShortBadge}

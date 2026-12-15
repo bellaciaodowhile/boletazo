@@ -38,6 +38,7 @@ interface RevisionIndicadoresViewProps {
   indicadoresOrdenPorGrado?: Partial<Record<GradoEscolar, string[]>>;
   activeLapso: NumeroLapso;
   isReadOnlyLapso: boolean;
+  initialOpenGrado?: GradoEscolar | null;
   onSaveIndicatorSupervisorReview?: (params: {
     scope: 'grade' | 'extra';
     grado: GradoEscolar;
@@ -65,6 +66,7 @@ export const RevisionIndicadoresView: React.FC<RevisionIndicadoresViewProps> = (
   indicadoresOrdenPorGrado = {},
   activeLapso,
   isReadOnlyLapso,
+  initialOpenGrado = null,
   onSaveIndicatorSupervisorReview,
   onUseCorrectionAsIndicator,
   onReportUnsavedChanges,
@@ -73,7 +75,16 @@ export const RevisionIndicadoresView: React.FC<RevisionIndicadoresViewProps> = (
   const isAdmin = hasAdminAccess(session);
 
   // Acordeón exclusivo: abrir un grado cierra automáticamente cualquier otro
-  const [openGrado, setOpenGrado] = useState<GradoEscolar | null>(null);
+  const [openGrado, setOpenGrado] = useState<GradoEscolar | null>(
+    initialOpenGrado ?? null
+  );
+
+  useEffect(() => {
+    if (initialOpenGrado) {
+      setDirtyIndicatorIds({});
+      setOpenGrado(initialOpenGrado);
+    }
+  }, [initialOpenGrado]);
   const [areaFilter, setAreaFilter] = useState<
     'todas' | 'aula' | MateriaExtraacademica
   >('todas');

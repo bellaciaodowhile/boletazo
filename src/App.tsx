@@ -25,6 +25,10 @@ import { PhpExportModal } from './components/PhpExportModal';
 import { RevisionIndicadoresView } from './components/RevisionIndicadoresView';
 import { SchoolBoletasView } from './components/SchoolBoletasView';
 import { SaveStatusToast, SaveToastState } from './components/SaveStatusToast';
+import {
+  getNotificationVersionKey,
+  type TeacherRecommendationNotification,
+} from './components/TeacherNotificationsBell';
 import { TransferStudentsConfig } from './components/StudentRegisterTransferModals';
 import { SupabaseConfigView } from './components/SupabaseConfigView';
 import { TemplatesModal } from './components/TemplatesModal';
@@ -34,11 +38,13 @@ import {
 } from './components/UnsavedNavigationModal';
 import {
   APP_ROUTES,
+  SLUG_TO_GRADO,
   getDefaultRouteForSession,
   getExtraEvaluarRoute,
   getExtraIndicadoresRoute,
   getGradeBoletasRoute,
   getIndicadoresRoute,
+  getRevisionIndicadoresRoute,
   getRouteDocumentTitle,
   getRouteForWorkspace,
   getStudentBoletaRoute,
@@ -112,6 +118,7 @@ import {
   InstrumentoEvaluacion,
   LAPSOS_ESCOLARES,
   LapsoAcademicoSnapshot,
+  MATERIAS_EXTRAACADEMICAS,
   Maestra,
   MateriaExtraacademica,
   NumeroLapso,
@@ -1326,6 +1333,14 @@ export default function App() {
     const param = new URLSearchParams(location.search).get('student');
     return param && param.trim() ? param.trim() : null;
   }, [parsedRoute.kind, location.search]);
+  const revisionRouteGrado: GradoEscolar | null = useMemo(() => {
+    if (parsedRoute.kind !== 'revision_indicadores') return null;
+    const slug = new URLSearchParams(location.search)
+      .get('grado')
+      ?.trim()
+      .toLowerCase();
+    return slug ? SLUG_TO_GRADO[slug] ?? null : null;
+  }, [parsedRoute.kind, location.search]);
 
   // Redirecciones automáticas según autenticación, rol y validez de ruta
   useEffect(() => {
@@ -1511,6 +1526,201 @@ export default function App() {
     }
     return result;
   }, [schoolState.indicadoresBanco, schoolState.boletas]);
+
+  const teacherNotifications = useMemo<
+    TeacherRecommendationNotification[]
+  >(() => {
+    if (!session) return [];
+    const list: TeacherRecommendationNotification[] = [];
+
+    if (session.role === 'teacher') {
+      for (const grado of getSessionGrados(session)) {
+        const items = gradeIndicatorsBank[grado] ?? [];
+        items.forEach((item, idx) => {
+          const recText = item.revisionSupervisor?.recomendacion?.trim();
+          if (!recText) return;
+          list.push({
+            id: `grade_${grado}_${item.id}`,
+            scope: 'grade',
+            grado,
+            indicatorId: item.id,
+            indicatorNumber: idx + 1,
+            area: item.area?.trim() || 'General',
+            indicatorText: item.descripcion,
+            recommendationText: recText,
+            reviewerName: item.revisionSupervisor?.revisadoPorNombre,
+            reviewerRole: item.revisionSupervisor?.revisadoPorRole,
+            reviewedAt: item.revisionSupervisor?.revisadoAt,
+          });
+        });
+      }
+    } else if (
+      session.role === 'extraacademica' &&
+      session.materiaExtraacademica
+    ) {
+      const mat = session.materiaExtraacademica;
+      const matBank = schoolState.extraacademicaIndicadoresBanco?.[mat] ?? {};
+      for (const grado of GRADOS_ESCOLARES) {
+        const items = matBank[grado] ?? [];
+        items.forEach((item, idx) => {
+          const recText = item.revisionSupervisor?.recomendacion?.trim();
+          if (!recText) return;
+          list.push({
+            id: `extra_${mat}_${grado}_${item.id}`,
+            scope: 'extra',
+            grado,
+            materia: mat,
+            indicatorId: item.id,
+            indicatorNumber: idx + 1,
+            area: item.area?.trim() || mat,
+            indicatorText: item.descripcion,
+            recommendationText: recText,
+            reviewerName: item.revisionSupervisor?.revisadoPorNombre,
+            reviewerRole: item.revisionSupervisor?.revisadoPorRole,
+            reviewedAt: item.revisionSupervisor?.revisadoAt,
+          });
+        });
+      }
+    } else if (hasAdminAccess(session) || session.role === 'supervisor') {
+      for (const grado of GRADOS_ESCOLARES) {
+        const gradeTeacherName =
+          resolveActiveTeacherNameForGrade(schoolState.maestras, grado) ||
+          undefined;
+        const items = gradeIndicatorsBank[grado] ?? [];
+        items.forEach((item, idx) => {
+          const recText = item.revisionSupervisor?.recomendacion?.trim();
+          if (!recText) return;
+          list.push({
+            id: `grade_${grado}_${item.id}`,
+            scope: 'grade',
+            grado,
+            indicatorId: item.id,
+            indicatorNumber: idx + 1,
+            area: item.area?.trim() || 'General',
+            indicatorText: item.descripcion,
+            recommendationText: recText,
+            teacherName: gradeTeacherName,
+            reviewerName: item.revisionSupervisor?.revisadoPorNombre,
+            reviewerRole: item.revisionSupervisor?.revisadoPorRole,
+            reviewedAt: item.revisionSupervisor?.revisadoAt,
+          });
+        });
+      }
+
+      for (const mat of MATERIAS_EXTRAACADEMICAS) {
+        const extraTeacherName =
+          (schoolState.profesoresExtraacademica ?? [])
+            .filter((p) => p.activa && p.materia === mat)
+            .map((p) => p.nombre.trim())
+            .filter(Boolean)
+            .join(' / ') || undefined;
+        const matBank = schoolState.extraacademicaIndicadoresBanco?.[mat] ?? {};
+        for (const grado of GRADOS_ESCOLARES) {
+          const items = matBank[grado] ?? [];
+          items.forEach((item, idx) => {
+            const recText = item.revisionSupervisor?.recomendacion?.trim();
+            if (!recText) return;
+            list.push({
+              id: `extra_${mat}_${grado}_${item.id}`,
+              scope: 'extra',
+              grado,
+              materia: mat,
+              indicatorId: item.id,
+              indicatorNumber: idx + 1,
+              area: item.area?.trim() || mat,
+              indicatorText: item.descripcion,
+              recommendationText: recText,
+              teacherName: extraTeacherName,
+              reviewerName: item.revisionSupervisor?.revisadoPorNombre,
+              reviewerRole: item.revisionSupervisor?.revisadoPorRole,
+              reviewedAt: item.revisionSupervisor?.revisadoAt,
+            });
+          });
+        }
+      }
+    }
+
+    list.sort((a, b) => {
+      const ta = a.reviewedAt ? Date.parse(a.reviewedAt) : 0;
+      const tb = b.reviewedAt ? Date.parse(b.reviewedAt) : 0;
+      if (Number.isFinite(tb) && Number.isFinite(ta) && tb !== ta) {
+        return tb - ta;
+      }
+      return 0;
+    });
+
+    return list;
+  }, [
+    session,
+    gradeIndicatorsBank,
+    schoolState.maestras,
+    schoolState.profesoresExtraacademica,
+    schoolState.extraacademicaIndicadoresBanco,
+  ]);
+
+  const seenNotifStorageKey = session
+    ? `boletazo_seen_rec_notifs_v1_${session.usuario}`
+    : null;
+  const [seenNotificationVersions, setSeenNotificationVersions] = useState<
+    Record<string, string>
+  >({});
+
+  useEffect(() => {
+    if (!seenNotifStorageKey || typeof window === 'undefined') {
+      setSeenNotificationVersions({});
+      return;
+    }
+    try {
+      const raw = window.localStorage.getItem(seenNotifStorageKey);
+      if (!raw) {
+        setSeenNotificationVersions({});
+        return;
+      }
+      const parsed = JSON.parse(raw) as unknown;
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        setSeenNotificationVersions(parsed as Record<string, string>);
+      } else {
+        setSeenNotificationVersions({});
+      }
+    } catch {
+      setSeenNotificationVersions({});
+    }
+  }, [seenNotifStorageKey]);
+
+  const persistSeenNotificationVersions = useCallback(
+    (nextMap: Record<string, string>) => {
+      setSeenNotificationVersions(nextMap);
+      if (!seenNotifStorageKey || typeof window === 'undefined') return;
+      try {
+        window.localStorage.setItem(
+          seenNotifStorageKey,
+          JSON.stringify(nextMap)
+        );
+      } catch {
+        // Ignore storage errors
+      }
+    },
+    [seenNotifStorageKey]
+  );
+
+  const handleMarkNotificationSeen = useCallback(
+    (notif: TeacherRecommendationNotification) => {
+      const nextMap = {
+        ...seenNotificationVersions,
+        [notif.id]: getNotificationVersionKey(notif),
+      };
+      persistSeenNotificationVersions(nextMap);
+    },
+    [seenNotificationVersions, persistSeenNotificationVersions]
+  );
+
+  const handleMarkAllNotificationsSeen = useCallback(() => {
+    const nextMap: Record<string, string> = {};
+    for (const n of teacherNotifications) {
+      nextMap[n.id] = getNotificationVersionKey(n);
+    }
+    persistSeenNotificationVersions(nextMap);
+  }, [teacherNotifications, persistSeenNotificationVersions]);
 
   const applyDocWithHistory = useCallback(
     (updater: (prev: TemplateDocument) => TemplateDocument) => {
@@ -7378,6 +7588,162 @@ export default function App() {
     }
   };
 
+  const handleAcceptIndicatorRecommendation = async (params: {
+    scope: 'grade' | 'extra';
+    grado: GradoEscolar;
+    indicatorId: string;
+    materia?: MateriaExtraacademica;
+  }): Promise<void> => {
+    if (!session) return;
+    const prev = schoolStateRef.current;
+    if (isStateReadOnlyForSession(prev)) return;
+
+    if (
+      params.scope === 'grade' &&
+      session.role === 'teacher' &&
+      !hasSessionGradeAccess(session, params.grado)
+    ) {
+      return;
+    }
+    if (
+      params.scope === 'extra' &&
+      session.role === 'extraacademica' &&
+      session.materiaExtraacademica !== params.materia
+    ) {
+      return;
+    }
+
+    const now = new Date().toISOString();
+    const actor = buildAuditActor('Recomendación aceptada por docente');
+
+    if (params.scope === 'grade') {
+      const currentBankMap = buildGradeIndicatorsMap(prev);
+      const list = currentBankMap[params.grado] ?? [];
+      const nextList = list.map((it) => {
+        if (it.id !== params.indicatorId) return it;
+        return {
+          ...it,
+          revisionSupervisor: {
+            estado: 'aprobado' as const,
+            corregidoAt: now,
+            corregidoPorDocenteNombre: session.displayName,
+          },
+          ...(actor ? { actualizadoPor: actor } : {}),
+        };
+      });
+      const nextBanco: Partial<Record<GradoEscolar, IndicadorBase[]>> = {
+        ...currentBankMap,
+        [params.grado]: nextList,
+      };
+      const nextIndAudit = {
+        ...(prev.auditoriaActualizaciones?.indicadoresBanco ?? {}),
+      };
+      if (actor) nextIndAudit[params.indicatorId] = actor;
+
+      const nextState = syncActiveLapsoSnapshotState({
+        ...prev,
+        indicadoresBanco: nextBanco,
+        auditoriaActualizaciones: {
+          ...(prev.auditoriaActualizaciones ?? {}),
+          indicadoresBanco: nextIndAudit,
+        },
+      });
+      schoolStateRef.current = nextState;
+      setSchoolState(nextState);
+
+      await runTrackedSave(
+        async () => {
+          if (!supabaseReady) return { ok: true };
+          const res = await pushIndicadoresBancoToSupabase(supabaseConfig, {
+            ...buildGradeIndicatorsMap(nextState),
+            ...nextBanco,
+          });
+          if (!res.ok) {
+            return {
+              ok: false,
+              error: res.error ?? 'Error al aceptar recomendación en Supabase.',
+            };
+          }
+          await pushLatestAuditoriaIfReady();
+          await pushLatestControlLapsosIfReady();
+          return { ok: true };
+        },
+        (res) => res.ok,
+        {
+          savingMsg: 'Aceptando recomendación...',
+          successMsg: 'Recomendación aceptada',
+          getError: (res) => res.error,
+        }
+      );
+      return;
+    }
+
+    if (params.scope === 'extra' && params.materia) {
+      const prevAll = prev.extraacademicaIndicadoresBanco ?? {};
+      const prevMat = prevAll[params.materia] ?? {};
+      const prevList = prevMat[params.grado] ?? [];
+      const nextList = prevList.map((it) => {
+        if (it.id !== params.indicatorId) return it;
+        return {
+          ...it,
+          revisionSupervisor: {
+            estado: 'aprobado' as const,
+            corregidoAt: now,
+            corregidoPorDocenteNombre: session.displayName,
+          },
+          ...(actor ? { actualizadoPor: actor } : {}),
+        };
+      });
+      const nextExtraBanco: ExtraacademicaIndicadoresBanco = {
+        ...prevAll,
+        [params.materia]: {
+          ...prevMat,
+          [params.grado]: nextList,
+        },
+      };
+      const nextIndAudit = {
+        ...(prev.auditoriaActualizaciones?.indicadoresBanco ?? {}),
+      };
+      if (actor) nextIndAudit[params.indicatorId] = actor;
+
+      const nextState = syncActiveLapsoSnapshotState({
+        ...prev,
+        extraacademicaIndicadoresBanco: nextExtraBanco,
+        auditoriaActualizaciones: {
+          ...(prev.auditoriaActualizaciones ?? {}),
+          indicadoresBanco: nextIndAudit,
+        },
+      });
+      schoolStateRef.current = nextState;
+      setSchoolState(nextState);
+
+      await runTrackedSave(
+        async () => {
+          if (!supabaseReady) return { ok: true };
+          const res = await pushExtraacademicaIndicadoresToSupabase(
+            supabaseConfig,
+            nextExtraBanco
+          );
+          if (!res.ok) {
+            return {
+              ok: false,
+              error: res.error ?? 'Error al aceptar recomendación en Supabase.',
+            };
+          }
+          await pushLatestAuditoriaIfReady();
+          await pushLatestControlLapsosIfReady();
+          return { ok: true };
+        },
+        (res) => res.ok,
+        {
+          savingMsg: 'Aceptando recomendación...',
+          successMsg: 'Recomendación aceptada',
+          getError: (res) => res.error,
+        }
+      );
+    }
+  };
+
   const applyTargetLapsoActivation = (
     prevWithSnapshot: SchoolDatabaseState,
     targetLapso: NumeroLapso,
@@ -8226,6 +8592,43 @@ export default function App() {
         onToggleDesktopSidebar={() => setDesktopSidebarOpen((v) => !v)}
         onOpenMobileSidebar={() => setMobileSidebarOpen(true)}
         onLogout={handleLogout}
+        notifications={teacherNotifications}
+        seenNotificationVersions={seenNotificationVersions}
+        onMarkNotificationSeen={handleMarkNotificationSeen}
+        onMarkAllNotificationsSeen={handleMarkAllNotificationsSeen}
+        onAcceptNotification={(notif) =>
+          handleAcceptIndicatorRecommendation({
+            scope: notif.scope,
+            grado: notif.grado,
+            indicatorId: notif.indicatorId,
+            materia: notif.materia,
+          })
+        }
+        onApplyNotificationCorrection={(notif, correctedText) =>
+          handleUseCorrectionAsIndicator({
+            scope: notif.scope,
+            grado: notif.grado,
+            indicatorId: notif.indicatorId,
+            materia: notif.materia,
+            correctedText,
+          })
+        }
+        onOpenNotificationGrade={(notif) => {
+          const isReviewerSession =
+            hasAdminAccess(session) || session.role === 'supervisor';
+          const targetLabel = isReviewerSession
+            ? `Revisión de ${notif.grado}`
+            : `Indicadores de ${notif.grado}`;
+          runWithUnsavedGuard(targetLabel, () => {
+            if (isReviewerSession) {
+              navigate(getRevisionIndicadoresRoute(notif.grado));
+            } else if (session.role === 'extraacademica') {
+              navigate(getExtraIndicadoresRoute(notif.grado));
+            } else {
+              navigate(getIndicadoresRoute(notif.grado));
+            }
+          });
+        }}
       />
 
       <div className="flex-1 flex min-h-0 overflow-hidden">
@@ -8337,6 +8740,7 @@ export default function App() {
               indicadoresOrdenPorGrado={schoolState.indicadoresOrdenPorGrado ?? {}}
               activeLapso={activeLapso}
               isReadOnlyLapso={isReadOnlyLapso}
+              initialOpenGrado={revisionRouteGrado}
               onSaveIndicatorSupervisorReview={handleSaveIndicatorSupervisorReview}
               onUseCorrectionAsIndicator={
                 hasAdminAccess(session) ? handleUseCorrectionAsIndicator : undefined
@@ -8381,6 +8785,12 @@ export default function App() {
               isReadOnlyLapso={isReadOnlyLapso}
               onUseExtraCorrectionAsIndicator={(params) =>
                 handleUseCorrectionAsIndicator({
+                  scope: 'extra',
+                  ...params,
+                })
+              }
+              onAcceptExtraRecommendation={(params) =>
+                handleAcceptIndicatorRecommendation({
                   scope: 'extra',
                   ...params,
                 })
@@ -8600,6 +9010,7 @@ export default function App() {
                   : undefined
               }
               onUseCorrectionAsIndicator={handleUseCorrectionAsIndicator}
+              onAcceptIndicatorRecommendation={handleAcceptIndicatorRecommendation}
               auditoriaActualizaciones={
                 hasAdminAccess(session)
                   ? schoolState.auditoriaActualizaciones
